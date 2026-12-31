@@ -171,3 +171,13 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     assert resources(network, "Microsoft.Network/natGateways")
     apim = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "apim")
     assert apim["natGateway"] == subnet["natGateway"]
+
+
+def test_network_rules_have_unique_names_and_supported_dns_allow_target(templates):
+    variables = templates["network"]["variables"]
+    apim_rules = variables["apimInboundRules"] + variables["apimOutboundRules"]
+    assert len({rule["name"] for rule in apim_rules}) == len(apim_rules)
+    for rules in (variables["apimOutboundRules"], variables["buildOutboundRules"]):
+        dns = next(rule for rule in rules if rule["name"] == "Dns")
+        # AzurePlatformDNS is valid only on deny rules, not allow rules.
+        assert dns["destination"] == "168.63.129.16"

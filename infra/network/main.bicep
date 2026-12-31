@@ -26,9 +26,9 @@ var apimOutboundRules = [
   { name: 'KeyVault', priority: 130, destination: 'AzureKeyVault', ports: ['443'], protocol: 'Tcp' }
   { name: 'Entra', priority: 140, destination: 'AzureActiveDirectory', ports: ['443'], protocol: 'Tcp' }
   { name: 'Monitor', priority: 150, destination: 'AzureMonitor', ports: ['443', '1886'], protocol: 'Tcp' }
-  { name: 'Dns', priority: 160, destination: 'AzurePlatformDNS', ports: ['53'], protocol: '*' }
-  { name: 'InternalCache', priority: 170, destination: apimSubnetAddressPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
-  { name: 'RateLimitCounters', priority: 180, destination: apimSubnetAddressPrefix, ports: ['4290'], protocol: 'Udp' }
+  { name: 'Dns', priority: 160, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
+  { name: 'InternalCacheOutbound', priority: 170, destination: apimSubnetAddressPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
+  { name: 'RateLimitCountersOutbound', priority: 180, destination: apimSubnetAddressPrefix, ports: ['4290'], protocol: 'Udp' }
   // NSGs cannot filter the documented certificate, Windows Update and diagnostic FQDNs.
   { name: 'PlatformHttpsAndCertificateValidation', priority: 190, destination: 'Internet', ports: ['80', '443'], protocol: 'Tcp' }
   { name: 'PlatformTime', priority: 200, destination: 'Internet', ports: ['123'], protocol: 'Udp' }
@@ -169,7 +169,7 @@ resource buildNat 'Microsoft.Network/natGateways@2025-05-01' = {
 
 var buildOutboundRules = [
   { name: 'PrivateRegistry', priority: 100, destination: privateEndpointSubnetAddressPrefix, ports: ['443'], protocol: 'Tcp' }
-  { name: 'Dns', priority: 110, destination: 'AzurePlatformDNS', ports: ['53'], protocol: '*' }
+  { name: 'Dns', priority: 110, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
   // Package feeds, base images, and ACR Tasks service dependencies use public HTTPS.
   { name: 'BuildDependencies', priority: 120, destination: 'Internet', ports: ['80', '443'], protocol: 'Tcp' }
   { name: 'PoolDiagnostics', priority: 130, destination: 'AzureMonitor', ports: ['12000'], protocol: 'Tcp' }
