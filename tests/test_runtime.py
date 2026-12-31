@@ -1,0 +1,166 @@
+import copy
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import runtime
+from runtime_manifests import render
+
+
+@pytest.fixture
+def inputs():
+    identity = "11111111-2222-3333-4444-555555555555"
+    config = {"network": {"ingressIpAddress": "10.42.0.20"}}
+    state = {
+        "network": {"apimSubnetPrefix": "10.42.4.0/24"},
+        "images": {service: f"example.azurecr.io/{service}@sha256:" + "a" * 64
+                   for service in ("inventory", "catalog")},
+        "monitoring": {"applicationInsightsConnectionString": "InstrumentationKey=test"},
+        "sql": {"sqlServerFqdn": "example.database.windows.net", "sqlPrivateEndpointIp": "10.42.5.10",
+                "inventoryDatabaseName": "inventory", "catalogDatabaseName": "catalog",
+                "inventoryIdentityClientId": identity, "catalogIdentityClientId": "22222222-2222-3333-4444-555555555555"},
+    }
+    return config, state
+
+
+def test_render_hardening_and_dependency_isolation(inputs):
+    items = render(*inputs)["items"]
+    for obj in (o for o in items if o["kind"] == "Deployment"):
+        pod = obj["spec"]["template"]["spec"]
+        assert not pod["automountServiceAccountToken"]
+        assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+        container = pod["containers"][0]
+        assert container["securityContext"]["readOnlyRootFilesystem"]
+        assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+        assert container["startupProbe"]["httpGet"]["path"] == "/healthz"
+        assert container["readinessProbe"]["timeoutSeconds"] >= 25
+        assert container["readinessProbe"]["httpGet"]["path"] == "/readyz"
+        assert container["volumeMounts"] == [{"name": "tmp", "mountPath": "/tmp"}]
+    maps = {o["metadata"]["name"]: o["data"] for o in items if o["kind"] == "ConfigMap"}
+    assert maps["inventory-api"]["DATABASE_INIT_MODE"] == "runtime"
+    assert maps["inventory-api"]["CATALOG_URL"] == "http://catalog-api:8080"
+    assert "CATALOG_URL" not in maps["catalog-api"]
+    policies = {o["metadata"]["name"]: o["spec"] for o in items if o["kind"] == "NetworkPolicy"}
+    assert policies["default-deny"]["ingress"] == policies["default-deny"]["egress"] == []
+    assert policies["catalog-api-ingress"]["ingress"][0]["from"] == [
+        {"podSelector": {"matchLabels": {"app": "inventory-api"}}}]
+    sql_rules = [r for r in policies["catalog-api-egress"]["egress"]
+                 if r["ports"] == [{"protocol": "TCP", "port": 1433}]]
+    assert sql_rules[0]["to"] == [{"ipBlock": {"cidr": "10.42.5.10/32"}}]
+    assert not any("podSelector" in peer for r in policies["catalog-api-egress"]["egress"]
+                   for peer in r["to"] if "namespaceSelector" not in peer)
+
+
+def test_gateway_is_private_apim_only_http_and_local_probes(inputs):
+    items = render(*inputs)["items"]
+    gateway = next(o for o in items if o["kind"] == "Gateway")["spec"]
+    assert gateway["gatewayClassName"] == "approuting-istio"
+    assert gateway["listeners"] == [{"name": "http", "port": 80, "protocol": "HTTP",
+                                     "allowedRoutes": {"namespaces": {"from": "Same"}}}]
+    annotations = gateway["infrastructure"]["annotations"]
+    assert annotations["service.beta.kubernetes.io/azure-load-balancer-internal"] == "true"
+    assert annotations["service.beta.kubernetes.io/azure-load-balancer-ipv4"] == "10.42.0.20"
+    options = json.loads(next(o for o in items if o["metadata"]["name"] == "gateway-options")["data"]["service"])
+    assert options["spec"] == {"loadBalancerSourceRanges": ["10.42.4.0/24"], "externalTrafficPolicy": "Local"}
+    assert all(v is None for v in options["metadata"]["annotations"].values())
+    route = next(o for o in items if o["kind"] == "HTTPRoute")
+    assert route["spec"]["rules"][0]["backendRefs"] == [{"name": "inventory-api", "port": 8080}]
+
+
+@pytest.mark.parametrize("change", ["namespace", "image", "public-ip", "source-range", "placeholder"])
+def test_render_rejects_unsafe_or_unresolved_inputs(inputs, change):
+    config, state = copy.deepcopy(inputs)
+    if change == "namespace":
+        config["runtime"] = {"namespace": "default"}
+    elif change == "image":
+        state["images"]["inventory"] = "example.azurecr.io/inventory:latest"
+    elif change == "public-ip":
+        config["network"]["ingressIpAddress"] = "8.8.8.8"
+    elif change == "source-range":
+        state["network"]["apimSubnetPrefix"] = "0.0.0.0/0"
+    else:
+        state["sql"]["sqlServerFqdn"] = "<SQL_SERVER>"
+    with pytest.raises(ValueError):
+        render(config, state)
+
+
+def test_cli_without_execute_never_contacts_external_systems(inputs, tmp_path, monkeypatch, capsys):
+    config, state = inputs
+    paths = []
+    for name, content in (("config", config), ("state", state)):
+        path = tmp_path / (name + ".json")
+        path.write_text(json.dumps(content))
+        paths.append(str(path))
+    monkeypatch.setattr(runtime, "run", lambda *a, **k: pytest.fail("Unexpected external command"))
+    for command in ("render", "apply", "bootstrap", "fault", "reset", "smoke", "traffic"):
+        assert runtime.main([command, "--config", paths[0], "--state", paths[1]]) == 0
+        assert json.loads(capsys.readouterr().out)
+
+
+def test_namespace_guard_refuses_unowned_namespace(monkeypatch):
+    cluster = object.__new__(runtime.Cluster)
+    monkeypatch.setattr(cluster, "call", lambda *a, **k: '{"metadata":{"labels":{}}}')
+    with pytest.raises(ValueError, match="ownership"):
+        cluster.guard_namespace()
+
+
+def test_fault_uses_only_named_deployment_and_bounded_rollout(monkeypatch):
+    calls = []
+    cluster = object.__new__(runtime.Cluster)
+    monkeypatch.setattr(cluster, "call", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(cluster, "guard_namespace", lambda: None)
+    monkeypatch.setattr(runtime, "Cluster", lambda expected_cluster: cluster)
+    runtime.fault({"aks": {"clusterName": "test-cluster"}}, "catalog", 1, 0)
+    assert calls == [
+        ("set", "env", "deployment/catalog-api", "FAULT_ERROR_RATE=1", "FAULT_LATENCY_MS=0"),
+        ("rollout", "status", "deployment/catalog-api", "--timeout=300s")]
+
+
+def test_smoke_restores_stock_and_uses_no_unpublished_probes(monkeypatch):
+    calls = []
+    def fake_request(url, path, token, payload=None):
+        calls.append((path, payload))
+        if payload:
+            return 201, {"delta": payload["delta"], "on_hand_after": 121 if payload["delta"] == 1 else 120}
+        return 200, {}
+    monkeypatch.setattr(runtime, "request", fake_request)
+    assert runtime.smoke("https://example.test/api", "secret")["stockRestored"]
+    assert [p["delta"] for _, p in calls if p] == [1, -1]
+    assert not any(path in {"/healthz", "/readyz"} for path, _ in calls)
+
+
+def test_bounded_traffic_exercises_catalog_and_compensates_stock(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runtime, "request", lambda url, path, token, payload=None:
+                        (calls.append((path, payload)) or (201 if payload else 200, {})))
+    result = runtime.traffic("https://example.test", "", 2, 0)
+    assert result["statuses"] == {"200": 2, "adjustment:201": 4}
+    assert len(calls) == 6
+    assert sum(body["delta"] for _, body in calls if body) == 0
+
+
+def test_traffic_stops_if_compensation_fails(monkeypatch):
+    statuses = iter([200, 201, 503])
+    monkeypatch.setattr(runtime, "request", lambda *a, **k: (next(statuses), {}))
+    with pytest.raises(RuntimeError, match="compensating"):
+        runtime.traffic("https://example.test", "", 10, 0)
+
+
+def test_context_must_match_isolated_cluster_state(tmp_path, monkeypatch):
+    config = tmp_path / "kubeconfig"
+    config.write_text("test")
+    monkeypatch.setenv("KUBECONFIG", str(config))
+    monkeypatch.setenv("KUBE_CONTEXT", "workshop")
+    monkeypatch.setattr(runtime.Cluster, "call", lambda *a, **k: json.dumps({
+        "contexts": [{"name": "workshop", "context": {"cluster": "another-cluster"}}]}))
+    with pytest.raises(ValueError, match="does not match"):
+        runtime.Cluster("expected-cluster")
+
+
+@pytest.mark.parametrize("url", ["http://example.com", "https://user:pass@example.com", "https://example.com/?token=x"])
+def test_url_rejects_credentials_and_public_plaintext(url):
+    with pytest.raises(ValueError):
+        runtime.check_url(url)
