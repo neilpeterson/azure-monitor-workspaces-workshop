@@ -29,6 +29,8 @@ flowchart TB
     Catalog -->|"TLS / private endpoint"| CatalogDB["Azure SQL / catalog database"]
     ACR["Azure Container Registry"] -.->|"Image pull / private endpoint"| Inventory
     ACR -.->|"Image pull / private endpoint"| Catalog
+    Build["ACR Tasks / private build pool"] -.->|"Build + push / private endpoint"| ACR
+    Scan["Local Trivy / no Docker"] -.->|"Scan digests / developer IP"| ACR
     Inventory -.->|Telemetry| Monitor["Azure Monitor / Application Insights + workspaces"]
     Catalog -.->|Telemetry| Monitor
     APIM -.->|Diagnostics| Monitor
@@ -69,7 +71,7 @@ make check
 make deploy
 ```
 
-`make deploy` orchestrates infrastructure, images, database bootstrap, workloads,
+`make deploy` orchestrates infrastructure, remote ACR image builds, database bootstrap, workloads,
 and smoke checks. `make deploy-sql` (or `make deploy sql`) updates only SQL against
 its existing prerequisites. All components use the same inherited parameter
 source; set `PARAMS=path/to/environment.bicepparam` to select another environment.
@@ -133,13 +135,25 @@ curl -X POST localhost:8082/stock/SKU-1001/adjustments -H 'content-type: applica
 
 ## Build the images
 
-Build from `services/` so the shared package is in the build context. AKS nodes are `linux/amd64`.
+No local Docker installation or daemon is required. After infrastructure exists,
+build both `linux/amd64` images with the same pipeline used by `make deploy`:
 
 ```bash
-cd services
-docker build --platform linux/amd64 -f catalog/Dockerfile -t <registry>/catalog-api:1.0.0 .
-docker build --platform linux/amd64 -f inventory/Dockerfile -t <registry>/inventory-api:1.0.0 .
+make images
 ```
+
+The launcher uploads only committed `services/` sources to `az acr build`.
+A managed ACR Tasks pool in the VNet reaches the private registry; it scales to
+one instance for new builds and back to zero afterward. This preview feature and
+its dedicated subnet/NAT gateway preserve the developer-only public registry
+allowlist. Pool compute is billed while allocated; NAT/public-IP costs remain
+while the lab exists.
+
+Local Trivy scans pushed images directly from ACR by digest, without Docker.
+HIGH/CRITICAL findings block AKS deployment. Images that fail scanning remain in
+the private registry but are not selected for deployment; reused images are
+rescanned too. Temporary registry credentials are acquired through Azure CLI
+and are not saved to your normal Docker configuration or Git.
 
 The containers listen on port `8080` and run as a non-root user.
 

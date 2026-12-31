@@ -8,6 +8,7 @@ param vnetAddressPrefix string = '10.42.0.0/16'
 param aksSubnetAddressPrefix string = '10.42.0.0/22'
 param apimSubnetAddressPrefix string = '10.42.4.0/24'
 param privateEndpointSubnetAddressPrefix string = '10.42.5.0/24'
+param buildSubnetAddressPrefix string = '10.42.6.0/24'
 
 // Classic Developer external VNet requirements:
 // https://learn.microsoft.com/azure/api-management/virtual-network-reference
@@ -146,6 +147,83 @@ resource aksNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
   }
 }
 
+resource buildOutboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = {
+  name: 'pip-${namePrefix}-build'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: {
+    publicIPAllocationMethod: 'Static'
+  }
+}
+
+resource buildNat 'Microsoft.Network/natGateways@2025-05-01' = {
+  name: 'nat-${namePrefix}-build'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: {
+    publicIpAddresses: [{ id: buildOutboundIp.id }]
+  }
+}
+
+var buildOutboundRules = [
+  { name: 'PrivateRegistry', priority: 100, destination: privateEndpointSubnetAddressPrefix, ports: ['443'], protocol: 'Tcp' }
+  { name: 'Dns', priority: 110, destination: 'AzurePlatformDNS', ports: ['53'], protocol: '*' }
+  // Package feeds, base images, and ACR Tasks service dependencies use public HTTPS.
+  { name: 'BuildDependencies', priority: 120, destination: 'Internet', ports: ['80', '443'], protocol: 'Tcp' }
+  { name: 'PoolDiagnostics', priority: 130, destination: 'AzureMonitor', ports: ['12000'], protocol: 'Tcp' }
+]
+
+resource buildNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
+  name: 'nsg-${namePrefix}-build'
+  location: location
+  tags: tags
+  properties: {
+    securityRules: concat(
+      [{
+        name: 'DenyInbound'
+        properties: {
+          priority: 4000
+          direction: 'Inbound'
+          access: 'Deny'
+          protocol: '*'
+          sourcePortRange: '*'
+          destinationPortRange: '*'
+          sourceAddressPrefix: '*'
+          destinationAddressPrefix: '*'
+        }
+      }],
+      map(buildOutboundRules, rule => {
+        name: rule.name
+        properties: {
+          priority: rule.priority
+          direction: 'Outbound'
+          access: 'Allow'
+          protocol: rule.protocol
+          sourcePortRange: '*'
+          destinationPortRanges: rule.ports
+          sourceAddressPrefix: buildSubnetAddressPrefix
+          destinationAddressPrefix: rule.destination
+        }
+      }),
+      [{
+        name: 'DenyOtherOutbound'
+        properties: {
+          priority: 4000
+          direction: 'Outbound'
+          access: 'Deny'
+          protocol: '*'
+          sourcePortRange: '*'
+          destinationPortRange: '*'
+          sourceAddressPrefix: '*'
+          destinationAddressPrefix: '*'
+        }
+      }]
+    )
+  }
+}
+
 resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
   name: 'vnet-${namePrefix}'
   location: location
@@ -169,6 +247,15 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
           addressPrefix: apimSubnetAddressPrefix
           networkSecurityGroup: { id: apimNsg.id }
           serviceEndpoints: [{ service: 'Microsoft.Storage' }]
+        }
+      }
+      {
+        name: 'acr-build'
+        properties: {
+          addressPrefix: buildSubnetAddressPrefix
+          networkSecurityGroup: { id: buildNsg.id }
+          natGateway: { id: buildNat.id }
+          defaultOutboundAccess: false
         }
       }
       {
@@ -216,6 +303,7 @@ output virtualNetworkResourceId string = vnet.id
 output aksSubnetResourceId string = '${vnet.id}/subnets/aks'
 output apimSubnetResourceId string = '${vnet.id}/subnets/apim'
 output privateEndpointSubnetResourceId string = '${vnet.id}/subnets/private-endpoints'
+output buildSubnetResourceId string = '${vnet.id}/subnets/acr-build'
 output sqlPrivateDnsZoneResourceId string = privateDnsZones[0].id
 output acrPrivateDnsZoneResourceId string = privateDnsZones[1].id
 output aksSubnetPrefix string = aksSubnetAddressPrefix

@@ -33,7 +33,7 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   costs and controls, then deploy only a new isolated resource group.
 - Live region/quota/policy compatibility, resource provisioning, image builds and
   vulnerability scans, private networking, identities, telemetry, SRE provisioning,
-  fault recovery, and cleanup are **not yet verified**. Docker/Trivy/ODBC tooling
+  fault recovery, and cleanup are **not yet verified**. ACR Tasks/Trivy/ODBC tooling
   and actual environment parameters are prerequisites, not simulated results.
 - Complete organizational control applicability remains unverified; see
   [docs/controls.md](docs/controls.md). No SFI certification is claimed.
@@ -99,6 +99,7 @@ recommendations are not approval to change the architecture.
 | D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, deferred health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
 | D14 | ACCEPTED: SRE Agent deployment only | Add Azure SRE Agent as an independently deployable infrastructure component and part of full deployment. Provision required identities/diagnostics and operator access only; no custom agent logic, connectors, incident triggers, runbooks, or remediation permissions. |
 | D15 | ACCEPTED FOR NOW: anonymous API callers | Remove API caller authentication and app-registration/token requirements for the initial lab. Public AFD allows anonymous stock reads and adjustments. Keep AFD-only NSG/FDID origin restrictions, WAF, shared per-API rate limiting, and all infrastructure/workload Entra controls. Use disposable data only and restore authentication before non-lab use or sensitive data. |
+| D16 | ACCEPTED: remote image builds | Use `az acr build`; no Docker on the developer laptop. A VNet-connected managed ACR Tasks pool preserves the private registry and developer-only public allowlist. Local Trivy scans pushed digests before deployment. Pool preview availability/quota and pool/NAT costs require live verification. Internal CI remains out of scope. |
 
 ### Resolved networking topology and ingress
 
@@ -309,11 +310,19 @@ access is rejected. Public-endpoint exceptions are explicit and source-reviewed.
 - [x] Implement `infra/acr` with the SKU required by approved private networking,
   admin credentials disabled, identity-based push/pull, developer IP restriction,
   and appropriate logging.
+- [x] Provision a managed ACR Tasks pool (preview) on a dedicated subnet with
+  outbound NAT, private registry DNS/access, and scoped developer Tasks permissions.
+  Keep it at zero except while building; do not broaden registry firewall rules.
+- [x] Replace local Docker builds with `az acr build` from committed service
+  sources. Scan new/reused registry digests with local Trivy, and save deployment
+  references only after both images pass. Remove temporary registry credentials.
+- [ ] Verify remote build/push, daemon-free scans, build-pool scale-down after
+  success/failure, region/quota support, and ongoing NAT/public-IP costs.
 - [x] Implement `infra/aks` with approved API-server access, Entra/RBAC controls,
   local credentials disabled where supported, OIDC, and workload identity.
 - [x] Configure node sizing, supported versions, upgrades, network policy, egress,
   monitoring hooks, and registry pull permissions appropriate to the lab.
-- [ ] Build and publish both `linux/amd64` images from the existing `services/`
+- [ ] Remotely build and publish both `linux/amd64` images from the existing `services/`
   build context; use immutable image references and retain build provenance.
 - [ ] Scan images/dependencies, remediate findings required by the agreed policy,
   and verify approved images can be pulled from AKS.

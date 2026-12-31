@@ -20,6 +20,7 @@ type WorkshopConfig = {
     aksSubnetPrefix: string
     apimSubnetPrefix: string
     privateEndpointSubnetPrefix: string
+    buildSubnetPrefix: string
     ingressIpAddress: string
     sqlPrivateEndpointIpAddress: string
     serviceCidr: string

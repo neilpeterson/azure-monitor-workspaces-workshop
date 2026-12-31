@@ -11,17 +11,21 @@ groups in `AGENTS.md`, and refuses to adopt an existing group without matching
 workshop/environment ownership tags. Do not add those tags to a shared group to
 bypass the check.
 
-Required tools are Azure CLI 2.86+, Bicep 0.44.1+, Python 3.12+, Make, Docker with
-an active daemon, Trivy, kubectl, and kubelogin. Install the service requirements in an
+Required tools are Azure CLI 2.86+, Bicep 0.44.1+, Python 3.12+, Make,
+Trivy, kubectl, and kubelogin. No local Docker is required. Install the service requirements in an
 isolated virtual environment, plus ODBC Driver 18 for SQL Server for real SQL
 bootstrap. The deployment identity needs resource deployment,
 managed identity, and scoped role-assignment permissions. SQL bootstrap requires
 the configured Entra SQL administrator, not merely Azure resource Contributor.
 
 Check regional AKS versions/VM quota, APIM Developer availability, AFD/WAF costs,
-ACR Premium, SQL, and SRE Agent availability before starting. APIM can take a long
+ACR Premium/Tasks agent-pool availability and quota, SQL, and SRE Agent availability
+before starting. The managed build pool is a preview feature supported in Central US.
+APIM can take a long
 time to provision; don't delete/recreate it because its operation is still running.
 SRE Agent can incur baseline charges with no agent logic configured.
+Build-pool compute is billed while allocated, and its NAT gateway/public IP have
+ongoing costs even when the pool is scaled to zero.
 
 ```bash
 git switch staging
@@ -68,9 +72,32 @@ references, initializes SQL with the administrator identity, applies workloads,
 and checks the request path. It excludes the deferred health model and HTTPS
 follow-up. Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.
-Images are scanned locally with Trivy before publication; HIGH/CRITICAL findings
-stop the pipeline. Reused images are rescanned against the current vulnerability
-database. Remediate findings in a new source commit rather than bypassing the gate.
+Images build and push in Azure using `az acr build --agent-pool build`. Only
+committed `services/` sources are uploaded, not local ignored files or lab
+parameters. The pool uses a dedicated VNet subnet/private registry endpoint,
+not a broader public registry allowlist. Its outbound-only NAT supports base
+image and package downloads; this is managed ACR compute, not internal CI setup.
+The launcher needs ACR Tasks permissions as well as registry access; the ACR
+module grants the configured developer scoped Tasks Contributor and AcrPush.
+
+After push, local Trivy scans the exact registry digests using
+`--image-src remote`; no Docker login, daemon, pull, or push is used locally.
+Short-lived registry credentials go to Trivy through stdin and a temporary,
+isolated registry config that is removed afterward. HIGH/CRITICAL findings or
+scan errors stop the pipeline before SQL bootstrap/workload deployment.
+Reports are saved in the ignored `.lab/<environment-id>/<service>-scan.txt`.
+Unscanned/failed images can exist in the private registry, but new runtime image
+references are saved only after both scans pass. Reused images are rescanned
+against the current vulnerability database. Fix findings in a new source commit
+rather than bypassing the gate.
+
+The build pool starts at zero, scales to one only for new builds, and returns to
+zero on success or handled failure. Do not run builds concurrently. After an
+abrupt process termination, inspect active ACR runs before manually scaling the
+pool down with `az acr agentpool update --registry <registry> --name build
+--count 0 --subscription <subscription>`. A nonzero pool blocks a new build rather
+than interrupting existing work.
+For an older lab, redeploy `network` and `acr` before running `make images`.
 
 Independent updates use the same environment source:
 
