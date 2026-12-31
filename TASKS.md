@@ -13,8 +13,7 @@ is interpreted as the existing `infra/` directory.
 
 Repository setup was performed before creating this file:
 
-- Initialized Git and configured `upstream` as
-  `https://github.com/neilpeterson/azure-monitor-workspaces-workshop.git`.
+- Initialized Git and configured `upstream` for the source repository.
 - Based `plan/workshop-tasks` on `upstream/main`, which contained only `.gitignore`.
 - Preserved the existing local application and infrastructure files, and brought
   in the upstream `.gitignore`. No commit, push, or Azure change was made.
@@ -94,7 +93,7 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   open below.
 
 The review update records D2-D8 below, adds a shared placeholder parameter file
-and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.
+and ignored `local.bicepparam`, and revises compliance and deployment access.
 No resources, credentials, real environment values, commits, or pushes are added.
 
 Subsequent decisions accept private HTTP for D10, defer HTTPS to a follow-up,
@@ -134,12 +133,12 @@ recommendations are not approval to change the architecture.
 | --- | --- | --- |
 | D1 | ACCEPTED: APIM SKU/topology | Use APIM Developer in external VNet mode. AFD reaches its public gateway over HTTPS, without Private Link. Combine an APIM-subnet NSG allowing gateway traffic only from `AzureFrontDoor.Backend` with a global policy validating the exact `X-Azure-FDID` value. Preserve required platform traffic. |
 | D2 | ACCEPTED: resource scope | Create a new isolated environment. Do not modify or delete the existing resources referenced in `AGENTS.md`. |
-| D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/msft-lab.bicepparam`. Subscription, tenant, region, resource group, prefix, owner, and identity values remain placeholders until supplied. |
+| D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/local.bicepparam`. Subscription, tenant, region, resource group, prefix, owner, and identity values remain placeholders until supplied. |
 | D4 | ACCEPTED: compliance scope | Read the full applicable SFI/S360 control catalog through authorized Agency/EngHub tools and review Bicep against it. No live S360 posture queries, continuous checking, or compliance-scanner integration. Record source-level coverage, gaps, and exceptions; do not claim runtime certification. |
 | D5 | ACCEPTED: development access | Deploy from the development system with its explicit public IP allowlisted where needed. Internal CI/build agents and their network setup are out of scope. See D9 for consequences. |
 | D6 | ACCEPTED: identity/domain scope | No custom domain, client certificates, or user-managed certificates. Infrastructure and workload access retain Entra identities. API caller authentication is deferred by D15. See D10-D11. |
 | D7 | ACCEPTED: delivery sequence | First get the app running end to end with basic telemetry. Keep health-model tasks, but implement them only after that milestone is reviewed. |
-| D8 | RESOLVED: Make interface | Prefer `make deploy` and `make deploy-<component>`, with `PARAMS=infra/parameters/msft-lab.bicepparam`. Also support the originally requested `make deploy sql` shorthand with explicit goal dispatch. |
+| D8 | RESOLVED: Make interface | Prefer `make deploy` and `make deploy-<component>`, with `PARAMS=infra/parameters/local.bicepparam`. Also support the originally requested `make deploy sql` shorthand with explicit goal dispatch. |
 
 ### Additional decisions and remaining review
 
@@ -214,7 +213,7 @@ shared networking and monitoring dependencies:
 infra/
   parameters/
     base.bicepparam       # Tracked placeholders/shared defaults, using none
-    msft-lab.bicepparam   # Ignored local overrides, extends base
+    local.bicepparam      # Ignored local overrides, extends base
     .generated/          # Ignored template-bound leaf parameter files/output
   deployments/   # Full/component wrappers sharing the typed config contract
   network/       # VNet, subnets, NSGs, private DNS, explicit developer IP rules
@@ -248,7 +247,7 @@ version as part of toolchain preflight; do not assume its bundled Bicep is curre
 
 ```text
 base.bicepparam                    using none; shared config/placeholders
-  -> msft-lab.bicepparam           using none; local environment overrides
+  -> local.bicepparam              using none; local environment overrides
       -> .generated/main.bicepparam      using ../../deployments/main.bicep
       -> .generated/sql.bicepparam       using ../../deployments/sql.bicep
       -> .generated/aks.bicepparam       using ../../deployments/aks.bicep
@@ -280,7 +279,7 @@ base.bicepparam                    using none; shared config/placeholders
 - Compile every template-bound leaf, test inherited/overridden values and nested
   merges, and reject remaining placeholders before any Azure operation. Component
   checks should require only fields relevant to that component and its dependencies.
-- Ignore `msft-lab.bicepparam` and generated files; never store access tokens,
+- Ignore `local.bicepparam` and generated files; never store access tokens,
   secrets, or certificates even in the ignored parameter file.
 
 The shared/environment files remain unbound configuration layers. Implemented
@@ -538,7 +537,7 @@ Milestone A.
 - [x] Implement `make help`, `make check`, and `make deploy` with prerequisite
   validation and explicit configuration.
 - [x] Use `make deploy` and `make deploy-<component>` as canonical commands with
-  `PARAMS=infra/parameters/msft-lab.bicepparam`; support `make deploy sql` and
+  `PARAMS=infra/parameters/local.bicepparam`; support `make deploy sql` and
   equivalent component shorthands for the originally requested interface.
 - [x] Include `make deploy-sre-agent` / `make deploy sre-agent` using the same
   `PARAMS` source; include resource-only SRE Agent provisioning in full deployment.

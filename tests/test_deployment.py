@@ -19,6 +19,8 @@ def configuration():
             "tenantId": "22222222-2222-2222-2222-222222222222",
             "location": "eastus2", "resourceGroupName": "rg-test-workshop",
             "namePrefix": "lab-test", "environmentName": "test",
+            "protectedResourceGroupNames": ["rg-shared-gateway", "rg-shared-monitoring"],
+            "protectedClusterNames": ["aks-shared-monitoring"],
         },
         "tags": {"owner": "test"},
         "developerAccess": {"publicIpv4Cidr": "8.8.8.8/32", "principalObjectId": "33333333-3333-3333-3333-333333333333"},
@@ -65,14 +67,14 @@ class DeploymentTests(unittest.TestCase):
 
     def test_existing_shared_groups_are_protected(self):
         config = configuration()
-        for name in lab.PROTECTED_GROUPS:
-            config["deployment"]["resourceGroupName"] = name
+        for name in config["deployment"]["protectedResourceGroupNames"]:
+            config["deployment"]["resourceGroupName"] = name.upper()
             with self.assertRaisesRegex(lab.LabError, "shared reference"):
                 lab.validate_config(config, "context")
 
     def test_lab_naming_prefix_is_supported_without_allowing_longer_names(self):
         config = configuration()
-        config["deployment"]["namePrefix"] = "health-model-msft-lab"
+        config["deployment"]["namePrefix"] = "x" * 21
         lab.validate_config(config, "context")
         config["deployment"]["namePrefix"] = "x" * 22
         with self.assertRaisesRegex(lab.LabError, "namePrefix"):
@@ -82,6 +84,14 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(lab, "az_json", side_effect=[True, {"tags": {}}]):
             with self.assertRaisesRegex(lab.LabError, "not owned"):
                 lab.check_group(configuration(), create=True)
+
+    def test_protected_resource_lists_reject_invalid_values(self):
+        for key in ("protectedResourceGroupNames", "protectedClusterNames"):
+            for value in ("not-a-list", [None], [""], ["<RESOURCE_NAME>"]):
+                config = configuration()
+                config["deployment"][key] = value
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(lab.LabError, key):
+                    lab.validate_config(config, "context")
 
     def test_wrong_tenant_is_rejected(self):
         with patch.object(lab, "az_json", return_value={"tenantId": "other", "state": "Enabled"}):

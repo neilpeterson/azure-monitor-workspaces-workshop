@@ -6,7 +6,7 @@ A small inventory system for testing [Azure Monitor health models](https://learn
 
 Work from the repository root on `staging`. Complete the
 [one-time setup](docs/workshop.md#before-deploying): Azure login, required tools,
-Python dependencies, and the ignored `infra/parameters/msft-lab.bicepparam`.
+Python dependencies, and the ignored `infra/parameters/local.bicepparam`.
 Keep an existing parameter file; only copy the example when creating a new one.
 **No local Docker is required. Azure resources incur charges.**
 
@@ -88,10 +88,11 @@ Use disposable lab data only; restoring authentication is tracked in `TASKS.md`.
 
 ## Test the deployed API
 
-For the current lab, no bearer token or API key is needed:
+Replace the hostname placeholder with your endpoint, or use the discovery command
+below. No bearer token or API key is needed:
 
 ```bash
-API_URL="https://afd-health-model-msft-lab-zahxd6r6yqqzq-ayhjhaedcdbqhwgn.b02.azurefd.net"
+API_URL="https://<FRONT_DOOR_HOSTNAME>"
 
 # Read all stock, one item, and its adjustment history (HTTP 200).
 curl --fail-with-body -sS "$API_URL/stock"
@@ -134,9 +135,10 @@ API_URL="$(az deployment group show \
 ## Created resources
 
 The [resource inventory](docs/resources.md) lists every resource returned for the
-lab and AKS-managed resource groups, plus nested configuration and Kubernetes
-objects. It was checked against Azure and the supplied portal screenshot on
-2026-12-31.
+lab resource group, plus nested configuration and Kubernetes
+objects, with all environment-specific names and identifiers masked. Resource
+types and counts were checked against Azure and the supplied portal screenshot
+on 2026-12-31.
 
 | Area | Resources |
 | --- | --- |
@@ -149,9 +151,7 @@ objects. It was checked against Azure and the supplied portal screenshot on
 | Observability | Log Analytics, Application Insights, data collection rule, diagnostics, smart detector alert. |
 | SRE Agent | Agent resource and identities only; no workload connectors or remediation. |
 
-Keep the inventory current whenever deployment resources change; its
-[refresh commands](docs/resources.md#keeping-this-inventory-current) include both
-resource groups and children omitted from the portal's main list.
+Use `make deploy` to deploy the complete lab.
 Azure Monitor health models are [not deployed yet](docs/health-model.md).
 
 ## Services

@@ -7,7 +7,7 @@ walkthrough on `staging` before promoting anything to `main`.
 ## Before deploying
 
 Use a new dedicated resource group. The tool refuses the shared reference resource
-groups in `AGENTS.md`, and refuses to adopt an existing group without matching
+groups configured in local parameters, and refuses to adopt an existing group without matching
 workshop/environment ownership tags. Do not add those tags to a shared group to
 bypass the check.
 
@@ -35,8 +35,8 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -r services/requirements-dev.txt \
   -r services/catalog/requirements.txt -r services/inventory/requirements.txt
 az login --tenant <TENANT_ID>
-cp infra/parameters/lab.example.bicepparam infra/parameters/msft-lab.bicepparam
-# Edit msft-lab.bicepparam. It is deliberately ignored by Git.
+cp infra/parameters/lab.example.bicepparam infra/parameters/local.bicepparam
+# Edit local.bicepparam. It is deliberately ignored by Git.
 make plan
 make check
 ```
@@ -45,6 +45,12 @@ Do not overwrite an existing lab parameter file with the copy command. Replace a
 relevant placeholders, including an Entra group for AKS administrators and a
 single explicit public developer `/32`. The group, subscription and tenant are
 selected from the resolved configuration, never the Azure CLI's default account.
+Set `deployment.protectedResourceGroupNames` and `deployment.protectedClusterNames`
+to existing shared resources that deployment must never modify. Keep those names,
+all real identifiers, and developer details only in ignored local configuration;
+tracked documentation uses placeholders. Environment parameter files under
+`infra/parameters/` are ignored except the shared base and placeholder example.
+
 The deployment host must have stable egress matching that `/32` for ACR, SQL,
 and the AKS API. A general IP-check website can show a different address from
 service-specific proxies. Confirm the service-observed address; rotating proxy
@@ -71,7 +77,7 @@ explicit follow-up in `TASKS.md` before any non-lab use or sensitive data.
 ## Deploy or resume
 
 ```bash
-make deploy PARAMS=infra/parameters/msft-lab.bicepparam
+make deploy PARAMS=infra/parameters/local.bicepparam
 ```
 
 Full deployment provisions infrastructure, publishes two immutable image
