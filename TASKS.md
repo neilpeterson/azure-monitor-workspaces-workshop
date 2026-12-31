@@ -43,8 +43,8 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
 
 ### Initial live deployment evidence (2026-12-31)
 
-- Monitoring, network, ACR, AKS, SQL, Front Door, and resource-only SRE Agent
-  provisioning succeeded. APIM provisioning is still in progress.
+- Monitoring, network, ACR, AKS, SQL, Front Door, APIM, and resource-only SRE Agent
+  provisioning succeeded.
 - Both AKS nodes report Ready and the `approuting-istio` GatewayClass is accepted,
   verified through authenticated `az aks command invoke`. AKS owns the additional
   `rg-<cluster-name>-nodes` managed resource group.
@@ -60,6 +60,8 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
 - Images have not passed a live build/scan cycle, database bootstrap is incomplete
   (Catalog schema/seed may already exist), and application pods/end-to-end API
   checks are not complete. The build pool is returned to zero after attempts.
+  The public Front Door `/stock` check returned HTTP 500 after APIM provisioned;
+  this is not a validated running API.
 - Resume from an approved deployment host with stable service-facing egress
   matching the developer `/32`. Source-level tests are not a substitute for the
   remaining application and network acceptance checks.
