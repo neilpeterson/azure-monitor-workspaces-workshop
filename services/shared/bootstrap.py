@@ -21,7 +21,8 @@ def grants(service: str, client_id: str) -> str:
         f"DECLARE @old sysname=(SELECT name FROM sys.database_principals WHERE sid={sid}); "
         f"IF @old IS NOT NULL AND @old <> N'{user}' BEGIN "
         "IF @old IN (N'dbo', N'guest') THROW 50003, 'Refusing to rename database owner', 1; "
-        f"EXEC(N'ALTER USER '+QUOTENAME(@old)+N' WITH NAME=[{user}]'); END;",
+        f"DECLARE @rename nvarchar(max)=N'ALTER USER '+QUOTENAME(@old)+N' WITH NAME=[{user}]'; "
+        "EXEC sys.sp_executesql @rename; END;",
         f"IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'{user}' AND sid <> {sid}) "
         f"THROW 50001, 'Existing runtime principal has a different SID', 1;",
         f"IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'{user}') "

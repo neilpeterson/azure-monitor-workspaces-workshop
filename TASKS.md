@@ -3,7 +3,8 @@
 ## Status and review boundary
 
 **Implementation is integrated on `staging` for user testing, not merged to
-`main`. No Azure deployment has been performed.**
+`main`. Initial Azure deployment has started; the running API is not yet
+validated.**
 
 This plan is based on the original specification (since removed), `AGENTS.md`, the README, application
 code, Dockerfiles, and SQL deployment files. "Health Modules" in the specification
@@ -39,6 +40,29 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   [docs/controls.md](docs/controls.md). No SFI certification is claimed.
 - Health-model code is included as an explicit opt-in follow-on; it is excluded
   from initial `make deploy`. HTTPS and API caller authentication remain deferred.
+
+### Initial live deployment evidence (2026-12-31)
+
+- Monitoring, network, ACR, AKS, SQL, Front Door, and resource-only SRE Agent
+  provisioning succeeded. APIM provisioning is still in progress.
+- Both AKS nodes report Ready and the `approuting-istio` GatewayClass is accepted,
+  verified through authenticated `az aks command invoke`. AKS owns the additional
+  `rg-<cluster-name>-nodes` managed resource group.
+- Fixed CLI parameter-file composition, subnet outbound policy compliance,
+  invalid/duplicate NSG rules, build-pool creation capacity, AKS node-group naming,
+  SRE action/model fields, Dockerfile path resolution, and SQL principal-rename
+  syntax discovered during the live attempt.
+- **Blocked:** this execution environment presents different, changing egress
+  addresses to Azure data-plane services. Narrow ACR/SQL developer rules reject
+  those connections; direct kubectl access times out. Temporary per-service
+  overrides did not solve rotating egress and were removed. Original developer
+  rules were restored; no broad firewall access or policy exemption was added.
+- Images have not passed a live build/scan cycle, database bootstrap is incomplete
+  (Catalog schema/seed may already exist), and application pods/end-to-end API
+  checks are not complete. The build pool is returned to zero after attempts.
+- Resume from an approved deployment host with stable service-facing egress
+  matching the developer `/32`. Source-level tests are not a substitute for the
+  remaining application and network acceptance checks.
 
 The review update records D2-D8 below, adds a shared placeholder parameter file
 and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.

@@ -10,8 +10,9 @@ param location string
 @minLength(1)
 @description('Explicit provider API identifier, e.g. MicrosoftFoundry or Anthropic. Verify subscription/region support and approve data handling first; no default provider is selected.')
 param modelProvider string
-@description('Optional model pin. Empty leaves provider model routing to the service.')
-param modelName string = ''
+@description('Model selection; Automatic leaves routing to the configured provider.')
+@minLength(1)
+param modelName string = 'Automatic'
 param operatorPrincipalId string
 @allowed([
   'User'
@@ -48,13 +49,12 @@ resource agent 'Microsoft.App/agents@2026-07-01' = {
     }
   }
   properties: {
-    defaultModel: union({
+    defaultModel: {
       provider: modelProvider
-    }, empty(modelName) ? {} : {
       name: modelName
-    })
+    }
     actionConfiguration: {
-      mode: 'ReadOnly'
+      mode: 'Review'
       accessLevel: 'Low'
       identity: identity.id
     }

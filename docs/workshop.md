@@ -26,6 +26,8 @@ time to provision; don't delete/recreate it because its operation is still runni
 SRE Agent can incur baseline charges with no agent logic configured.
 Build-pool compute is billed while allocated, and its NAT gateway/public IP have
 ongoing costs even when the pool is scaled to zero.
+APIM shares that explicit outbound NAT; every subnet disables default outbound
+access to comply with the subscription's network policy.
 
 ```bash
 git switch staging
@@ -43,6 +45,11 @@ Do not overwrite an existing lab parameter file with the copy command. Replace a
 relevant placeholders, including an Entra group for AKS administrators and a
 single explicit public developer `/32`. The group, subscription and tenant are
 selected from the resolved configuration, never the Azure CLI's default account.
+The deployment host must have stable egress matching that `/32` for ACR, SQL,
+and the AKS API. A general IP-check website can show a different address from
+service-specific proxies. Confirm the service-observed address; rotating proxy
+egress cannot be made reliable with a single-IP rule. Use an approved stable
+deployment path instead of expanding firewalls to arbitrary ranges.
 
 ## Temporary anonymous API access
 
@@ -91,8 +98,9 @@ references are saved only after both scans pass. Reused images are rescanned
 against the current vulnerability database. Fix findings in a new source commit
 rather than bypassing the gate.
 
-The build pool starts at zero, scales to one only for new builds, and returns to
-zero on success or handled failure. Do not run builds concurrently. After an
+ACR requires one instance when provisioning the build pool; `deploy-acr` then
+scales it to zero. Image builds scale it to one only for new builds and return it
+to zero on success or handled failure. Do not run builds concurrently. After an
 abrupt process termination, inspect active ACR runs before manually scaling the
 pool down with `az acr agentpool update --registry <registry> --name build
 --count 0 --subscription <subscription>`. A nonzero pool blocks a new build rather

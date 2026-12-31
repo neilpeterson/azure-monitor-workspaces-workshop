@@ -68,7 +68,8 @@ resource buildPool 'Microsoft.ContainerRegistry/registries/agentPools@2025-03-01
   location: location
   tags: tags
   properties: {
-    count: 0
+    // ACR requires at least one instance on creation; the launcher idles it afterward.
+    count: 1
     os: 'Linux'
     tier: 'S1'
     virtualNetworkSubnetResourceId: buildSubnetResourceId

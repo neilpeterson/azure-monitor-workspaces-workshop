@@ -279,21 +279,30 @@ def deploy_component(config, params, component, *, what_if=False):
     deps = {} if component == "main" else dependencies(config, component)
     binding = parameter_binding(params, component)
     # Type-check the final inherited parameter assignments before any deployment.
-    az("bicep", "build-params", "--file", binding, "--stdout")
+    compiled = az_json("bicep", "build-params", "--file", binding, "--stdout")
     command = "what-if" if what_if else "create"
     with tempfile.TemporaryDirectory(prefix="workshop-") as temporary:
-        dep_path = Path(temporary) / "dependencies.json"
-        assignments = {"dependencies": {"value": deps}}
+        template_path = Path(temporary) / "template.json"
+        parameter_path = Path(temporary) / "parameters.json"
+        parameters = json.loads(compiled["parametersJson"])
+        assignments = parameters["parameters"]
+        assignments["dependencies"] = {"value": deps}
         if component == "health-model":
             assignments["enableHealthModel"] = {"value": True}
-        write_private(dep_path, json.dumps(assignments))
+        write_private(template_path, compiled["templateJson"])
+        write_private(parameter_path, json.dumps(parameters))
         result = az(
             "deployment", "group", command, *scope(config), "--name", deployment_name(component),
-            "--parameters", binding, f"@{dep_path}", "--mode", "Incremental",
+            "--template-file", template_path, "--parameters", f"@{parameter_path}", "--mode", "Incremental",
         )
     if what_if:
         print(result)
     else:
+        if component == "acr":
+            registry = outputs(config, "acr")
+            az("acr", "agentpool", "update", "--registry", registry["registryName"],
+               "--name", registry["buildAgentPoolName"], "--count", "0",
+               "--subscription", config["deployment"]["subscriptionId"])
         print(f"{component}: deployment completed")
 
 
@@ -386,7 +395,7 @@ def build_images(config, registry):
                     print(f"Building {service} remotely with ACR Tasks for linux/amd64")
                     az("acr", "build", "--registry", name, "--subscription", subscription,
                        "--agent-pool", pool, "--platform", "linux/amd64",
-                       "--file", f"{service}/Dockerfile", "--image", tag, "--timeout", "3600", context)
+                       "--file", context / service / "Dockerfile", "--image", tag, "--timeout", "3600", context)
                 metadata = az_json("acr", "repository", "show", "--name", name, "--image", tag,
                                    "--subscription", subscription)
                 digest = metadata["digest"]

@@ -121,7 +121,7 @@ class CompiledEdgeContracts(unittest.TestCase):
     def test_sre_has_no_workload_permissions_or_integrations(self):
         agent = self.resources("sre-agent", "Microsoft.App/agents")[0]
         properties = agent["properties"]
-        self.assertEqual(properties["actionConfiguration"]["mode"], "ReadOnly")
+        self.assertEqual(properties["actionConfiguration"]["mode"], "Review")
         self.assertFalse(set(properties) & {"knowledgeGraphConfiguration", "incidentManagementConfiguration", "agentIdentity", "mcpServers", "logConfiguration"})
         roles = self.resources("sre-agent", "Microsoft.Authorization/roleAssignments")
         self.assertEqual(len(roles), 1)

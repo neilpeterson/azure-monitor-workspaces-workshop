@@ -59,6 +59,9 @@ def test_runtime_principal_uses_client_sid_and_minimal_table_permissions():
     assert "GRANT SELECT, INSERT ON OBJECT::dbo.[stock_adjustments]" in sql
     assert "DROP MEMBER" in sql and "ADD MEMBER" not in sql
     assert "DENY CREATE TABLE, ALTER ANY SCHEMA" in sql
+    assert "DECLARE @rename nvarchar(max)=" in sql
+    assert "EXEC sys.sp_executesql @rename" in sql
+    assert "EXEC(N'ALTER USER '+QUOTENAME" not in sql
     assert "GRANT DELETE" not in sql
     with pytest.raises(ValueError):
         grants("inventory", "not-a-uuid")

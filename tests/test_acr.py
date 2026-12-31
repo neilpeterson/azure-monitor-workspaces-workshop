@@ -83,6 +83,7 @@ def test_remote_builds_scan_exact_digests_without_docker(builds):
         assert args[args.index("--agent-pool") + 1] == "build"
         assert args[args.index("--platform") + 1] == "linux/amd64"
         assert args[args.index("--subscription") + 1] == "test-subscription"
+        assert Path(args[args.index("--file") + 1]).is_absolute()
         assert not Path(args[-1]).exists()
     scans = [(args, kwargs) for args, kwargs in calls if args[:2] == ["trivy", "image"]]
     assert {args[-1] for args, _ in scans} == set(images.values())
@@ -160,11 +161,24 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     assert registry["networkRuleSet"]["defaultAction"] == "Deny"
     assert len(registry["networkRuleSet"]["ipRules"]) == 1
     pool = resources(acr, "Microsoft.ContainerRegistry/registries/agentPools")[0]["properties"]
-    assert pool["count"] == 0
+    assert pool["count"] == 1
     assert pool["virtualNetworkSubnetResourceId"] == "[parameters('buildSubnetResourceId')]"
     network = templates["network"]
     vnet = resources(network, "Microsoft.Network/virtualNetworks")[0]
+    assert all(s["properties"]["defaultOutboundAccess"] is False for s in vnet["properties"]["subnets"])
     subnet = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "acr-build")
     assert not subnet["defaultOutboundAccess"]
     assert "natGateway" in subnet and "networkSecurityGroup" in subnet
     assert resources(network, "Microsoft.Network/natGateways")
+    apim = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "apim")
+    assert apim["natGateway"] == subnet["natGateway"]
+
+
+def test_network_rules_have_unique_names_and_supported_dns_allow_target(templates):
+    variables = templates["network"]["variables"]
+    apim_rules = variables["apimInboundRules"] + variables["apimOutboundRules"]
+    assert len({rule["name"] for rule in apim_rules}) == len(apim_rules)
+    for rules in (variables["apimOutboundRules"], variables["buildOutboundRules"]):
+        dns = next(rule for rule in rules if rule["name"] == "Dns")
+        # AzurePlatformDNS is valid only on deny rules, not allow rules.
+        assert dns["destination"] == "168.63.129.16"
