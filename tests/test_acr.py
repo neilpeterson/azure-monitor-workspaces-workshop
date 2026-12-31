@@ -83,6 +83,7 @@ def test_remote_builds_scan_exact_digests_without_docker(builds):
         assert args[args.index("--agent-pool") + 1] == "build"
         assert args[args.index("--platform") + 1] == "linux/amd64"
         assert args[args.index("--subscription") + 1] == "test-subscription"
+        assert Path(args[args.index("--file") + 1]).is_absolute()
         assert not Path(args[-1]).exists()
     scans = [(args, kwargs) for args, kwargs in calls if args[:2] == ["trivy", "image"]]
     assert {args[-1] for args, _ in scans} == set(images.values())

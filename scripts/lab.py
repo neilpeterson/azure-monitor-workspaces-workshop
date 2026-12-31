@@ -399,7 +399,7 @@ def build_images(config, registry):
                     print(f"Building {service} remotely with ACR Tasks for linux/amd64")
                     az("acr", "build", "--registry", name, "--subscription", subscription,
                        "--agent-pool", pool, "--platform", "linux/amd64",
-                       "--file", f"{service}/Dockerfile", "--image", tag, "--timeout", "3600", context)
+                       "--file", context / service / "Dockerfile", "--image", tag, "--timeout", "3600", context)
                 metadata = az_json("acr", "repository", "show", "--name", name, "--image", tag,
                                    "--subscription", subscription)
                 digest = metadata["digest"]
