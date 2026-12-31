@@ -308,6 +308,14 @@ def require_tools(*tools):
 def runtime_preflight():
     require_tools("docker", "kubectl", "kubelogin")
     run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
+    if sys.version_info < (3, 10):
+        raise LabError("Activate the documented Python 3.12+ virtual environment for bootstrap")
+    run([sys.executable, "-c",
+         "import pyodbc, azure.identity, sqlalchemy; "
+         "assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers(), 'Install ODBC Driver 18 for SQL Server'"],
+        timeout=30)
+    if not os.getenv("LAB_BEARER_TOKEN"):
+        raise LabError("Set LAB_BEARER_TOKEN securely for the API smoke test; never put it in parameters")
 
 
 def lab_directory(config):
@@ -447,7 +455,45 @@ def main(argv=None):
 
 
 def runtime_actions(config, actions, args):
-    raise LabError("Runtime integration is not installed")
+    required = {
+        "images": ("acr",),
+        "bootstrap": ("sql",),
+        "apps": ("network", "aks", "sql", "monitoring"),
+        "smoke": ("afd",),
+        "traffic": ("afd",),
+        "fault": ("aks",),
+        "reset": ("aks",),
+    }
+    directory = lab_directory(config)
+    config_path = directory / "config.json"
+    state_path = directory / "state.json"
+    write_private(config_path, json.dumps(config))
+    for action in actions:
+        state = {name: outputs(config, name) for name in required[action]}
+        if action == "images":
+            build_images(config, state["acr"])
+            continue
+        env = dict(os.environ)
+        if action in ("apps", "fault", "reset"):
+            env = cluster_environment(config, state["aks"])
+        if action == "apps":
+            image_path = directory / "images.json"
+            if not image_path.is_file():
+                raise LabError("No image digests for this environment; run make images first")
+            state["images"] = json.loads(image_path.read_text())
+        write_private(state_path, json.dumps(state))
+        command = "apply" if action == "apps" else action
+        arguments = [
+            sys.executable, ROOT / "scripts/runtime.py", command,
+            "--config", config_path, "--state", state_path,
+        ]
+        arguments.append("--execute")
+        if action in ("smoke", "traffic"):
+            arguments += ["--url", state["afd"]["endpointUrl"]]
+        if action == "fault":
+            arguments += ["--service", args.service, "--error-rate", args.error_rate,
+                          "--latency-ms", args.latency_ms]
+        print(run(arguments, env=env, timeout=1800).strip())
 
 
 if __name__ == "__main__":
