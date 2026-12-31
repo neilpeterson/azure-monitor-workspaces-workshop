@@ -3,8 +3,8 @@
 ## Status and review boundary
 
 **Implementation is integrated on `staging` for user testing, not merged to
-`main`. Both API tiers are running and validated inside AKS; public end-to-end
-validation is waiting for an Azure-reported APIM upgrade outage to recover.**
+`main`. Both API tiers are running, and public end-to-end stock reads and
+compensated adjustments through Front Door and APIM are validated.**
 
 This plan is based on the original specification (since removed), `AGENTS.md`, the README, application
 code, Dockerfiles, and SQL deployment files. "Health Modules" in the specification
@@ -58,8 +58,8 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   overrides did not solve rotating egress and were removed. Original developer
   rules were restored; no broad firewall access or policy exemption was added.
 - At that point, images had not passed a live build/scan cycle, database bootstrap was incomplete
-  (Catalog schema/seed may already exist), and application pods/end-to-end API
-  checks are not complete. The build pool is returned to zero after attempts.
+  (Catalog schema/seed may already have existed), and application pods/end-to-end
+  API checks were not complete. The build pool was returned to zero after attempts.
   The public Front Door `/stock` check returned HTTP 500 after APIM provisioned;
   this is not a validated running API.
 - Deployment requires approved stable service-facing egress matching the
@@ -84,10 +84,14 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   gateway is programmed at its private address and the HTTPRoute is accepted.
   Stock reads and compensated adjustments passed inside AKS, exercising both
   API tiers, workload identities, native ODBC, and SQL.
-- Public Front Door smoke validation returned HTTP 504. Azure Resource Health
-  subsequently reported APIM `Unavailable` / `Upgrading`, an unplanned transient
-  platform upgrade with an estimated recovery of 22:58 UTC. Public acceptance
-  remains pending until the service recovers and the smoke check passes.
+- Initial public smoke validation returned HTTP 504 during an Azure-reported
+  APIM `Unavailable` / `Upgrading` platform outage. Resource Health returned to
+  `Available` at the 22:47 UTC check, without firewall changes.
+- After recovery, `make smoke` passed through Front Door and APIM: stock list
+  and item reads returned HTTP 200, receive/compensating adjustments returned
+  HTTP 201, and stock was restored. The public request path is now validated;
+  broader negative-access, telemetry-correlation, fault, and cleanup checks remain
+  open below.
 
 The review update records D2-D8 below, adds a shared placeholder parameter file
 and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.
@@ -454,8 +458,9 @@ partial-failure behavior.
   the exact health probe from rate limiting without hiding failures with caching.
   Anonymous business access is the explicit D15 exception, not a probe bypass.
 - [x] Disable API caching by default for reliable inventory behavior and signals.
-- [ ] Verify anonymous end-to-end lab traffic, shared rate limiting,
-  rejected direct origin/backend access, and repeatable redeployment.
+- [x] Verify anonymous end-to-end lab stock reads and compensated adjustments.
+- [ ] Verify shared rate limiting, rejected direct origin/backend access, and
+  repeatable redeployment.
 - [ ] Test direct APIM calls with a forged matching FDID are blocked by the NSG,
   and requests through a different AFD profile are rejected by the policy.
 
