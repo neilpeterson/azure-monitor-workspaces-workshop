@@ -88,6 +88,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
   }
   properties: {
     kubernetesVersion: kubernetesVersion
+    nodeResourceGroup: 'rg-${name}-nodes'
     dnsPrefix: name
     enableRBAC: true
     disableLocalAccounts: true
