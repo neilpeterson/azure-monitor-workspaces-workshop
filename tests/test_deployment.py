@@ -192,6 +192,14 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.LabError, "Commit source"):
                 lab.build_images(configuration(), {})
 
+    def test_acr_provisioning_idles_the_new_pool(self):
+        compiled = json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
+        registry = {"registryName": "testregistry", "buildAgentPoolName": "build"}
+        with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("acr.bicepparam")), patch.object(lab, "outputs", return_value=registry), patch.object(lab, "az", side_effect=[compiled, "{}", "{}"]) as azure:
+            lab.deploy_component(configuration(), "lab.bicepparam", "acr")
+        self.assertEqual(azure.call_args.args[:3], ("acr", "agentpool", "update"))
+        self.assertEqual(azure.call_args.args[azure.call_args.args.index("--count") + 1], "0")
+
     def test_unregistered_provider_blocks_deployment(self):
         with patch.object(lab, "az_json", return_value={"registrationState": "NotRegistered"}):
             with self.assertRaisesRegex(lab.LabError, "Register"):

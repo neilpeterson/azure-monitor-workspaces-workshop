@@ -298,6 +298,11 @@ def deploy_component(config, params, component, *, what_if=False):
     if what_if:
         print(result)
     else:
+        if component == "acr":
+            registry = outputs(config, "acr")
+            az("acr", "agentpool", "update", "--registry", registry["registryName"],
+               "--name", registry["buildAgentPoolName"], "--count", "0",
+               "--subscription", config["deployment"]["subscriptionId"])
         print(f"{component}: deployment completed")
 
 

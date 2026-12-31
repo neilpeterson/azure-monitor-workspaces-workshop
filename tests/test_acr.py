@@ -160,7 +160,7 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     assert registry["networkRuleSet"]["defaultAction"] == "Deny"
     assert len(registry["networkRuleSet"]["ipRules"]) == 1
     pool = resources(acr, "Microsoft.ContainerRegistry/registries/agentPools")[0]["properties"]
-    assert pool["count"] == 0
+    assert pool["count"] == 1
     assert pool["virtualNetworkSubnetResourceId"] == "[parameters('buildSubnetResourceId')]"
     network = templates["network"]
     vnet = resources(network, "Microsoft.Network/virtualNetworks")[0]

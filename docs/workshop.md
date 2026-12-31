@@ -93,8 +93,9 @@ references are saved only after both scans pass. Reused images are rescanned
 against the current vulnerability database. Fix findings in a new source commit
 rather than bypassing the gate.
 
-The build pool starts at zero, scales to one only for new builds, and returns to
-zero on success or handled failure. Do not run builds concurrently. After an
+ACR requires one instance when provisioning the build pool; `deploy-acr` then
+scales it to zero. Image builds scale it to one only for new builds and return it
+to zero on success or handled failure. Do not run builds concurrently. After an
 abrupt process termination, inspect active ACR runs before manually scaling the
 pool down with `az acr agentpool update --registry <registry> --name build
 --count 0 --subscription <subscription>`. A nonzero pool blocks a new build rather
