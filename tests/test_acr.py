@@ -164,7 +164,10 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     assert pool["virtualNetworkSubnetResourceId"] == "[parameters('buildSubnetResourceId')]"
     network = templates["network"]
     vnet = resources(network, "Microsoft.Network/virtualNetworks")[0]
+    assert all(s["properties"]["defaultOutboundAccess"] is False for s in vnet["properties"]["subnets"])
     subnet = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "acr-build")
     assert not subnet["defaultOutboundAccess"]
     assert "natGateway" in subnet and "networkSecurityGroup" in subnet
     assert resources(network, "Microsoft.Network/natGateways")
+    apim = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "apim")
+    assert apim["natGateway"] == subnet["natGateway"]

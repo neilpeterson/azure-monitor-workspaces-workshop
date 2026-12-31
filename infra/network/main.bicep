@@ -246,6 +246,8 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
         properties: {
           addressPrefix: apimSubnetAddressPrefix
           networkSecurityGroup: { id: apimNsg.id }
+          defaultOutboundAccess: false
+          natGateway: { id: buildNat.id }
           serviceEndpoints: [{ service: 'Microsoft.Storage' }]
         }
       }

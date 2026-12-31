@@ -26,6 +26,8 @@ time to provision; don't delete/recreate it because its operation is still runni
 SRE Agent can incur baseline charges with no agent logic configured.
 Build-pool compute is billed while allocated, and its NAT gateway/public IP have
 ongoing costs even when the pool is scaled to zero.
+APIM shares that explicit outbound NAT; every subnet disables default outbound
+access to comply with the subscription's network policy.
 
 ```bash
 git switch staging
