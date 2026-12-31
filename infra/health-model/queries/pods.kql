@@ -1,0 +1,9 @@
+let clusterId = tostring(dynamic(__CLUSTER_ID_JSON__)[0]);
+let namespace = tostring(dynamic(__NAMESPACE_JSON__)[0]);
+let service = tostring(dynamic(__SERVICE_JSON__)[0]);
+KubePodInventory
+| where TimeGenerated between (ago(7m) .. ago(2m))
+| where ClusterId =~ clusterId and Namespace == namespace and ServiceName == service
+| summarize arg_max(TimeGenerated, *) by PodUid
+| summarize Running=countif(PodStatus =~ "Running")
+| project value=toreal(Running)
