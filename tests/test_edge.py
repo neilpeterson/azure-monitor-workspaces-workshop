@@ -125,12 +125,14 @@ class CompiledEdgeContracts(unittest.TestCase):
         agent = self.resources("sre-agent", "Microsoft.App/agents")[0]
         properties = agent["properties"]
         self.assertEqual(properties["actionConfiguration"]["mode"], "ReadOnly")
-        self.assertFalse(set(properties) & {"knowledgeGraphConfiguration", "incidentManagementConfiguration", "agentIdentity", "mcpServers"})
+        self.assertFalse(set(properties) & {"knowledgeGraphConfiguration", "incidentManagementConfiguration", "agentIdentity", "mcpServers", "logConfiguration"})
         roles = self.resources("sre-agent", "Microsoft.Authorization/roleAssignments")
         self.assertEqual(len(roles), 1)
         self.assertIn("Microsoft.App/agents", roles[0]["scope"])
+        self.assertEqual(roles[0]["properties"]["principalId"], "[parameters('operatorPrincipalId')]")
         self.assertNotIn("connectionString", self.templates["sre-agent"]["outputs"])
-        self.assertEqual(self.templates["sre-agent"]["parameters"]["applicationInsightsConnectionString"]["type"].lower(), "securestring")
+        self.assertNotIn("applicationInsightsConnectionString", self.templates["sre-agent"]["parameters"])
+        self.assertNotIn("applicationInsightsAppId", self.templates["sre-agent"]["parameters"])
 
 
 if __name__ == "__main__":

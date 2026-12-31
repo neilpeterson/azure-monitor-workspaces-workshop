@@ -8,6 +8,7 @@ ReadOnly/Low action configuration is defense in depth: neither identity receives
 workload, subscription, Kubernetes, or remediation permissions. No connectors,
 managed resource scopes, Agent ID, incident integrations, or custom logic are
 configured. Deployment is not evidence that the agent can investigate this lab.
+Caller-supplied tags are merged over the workshop/environment/component defaults.
 
 Prerequisites and boundaries
 ---------------------------
@@ -25,21 +26,27 @@ Prerequisites and boundaries
   confined to the agent region. Anthropic EU data-zone selection requires the
   separate 2026-11-01-preview defaultModel.dataResidency property, NOT this pinned
   stable API. This module does not claim EU-zone enforcement.
-* Application Insights AppId is the application's GUID, not its resource ID,
-  instrumentation key, or workspace ID. Pass the connection string securely from
-  monitoring outputs, never a checked-in parameter file or a deployment output.
-* logConfiguration is the agent's own infrastructure logging, not permission to
-  query workload telemetry. The documented agent logging schema provides only
-  appId and connectionString; it does not document an ingestion identity selector.
-  Entra-only Application Insights ingestion compatibility MUST be verified before
-  deployment. Do not silently weaken the shared Entra-only application component.
-  If the service requires local-auth ingestion, approve and provision a separate
-  dedicated SRE Application Insights component and record the exception first.
-  This template deliberately does not invent diagnosticSettings categories or
-  claim verified ingestion.
+* Optional agent infrastructure telemetry is deliberately NOT configured. The
+  official stable Swagger's AgentProperties has no required list, and its TypeSpec
+  declares logConfiguration?: LogConfiguration. Application Insights is therefore
+  optional at the API-contract level even though the portal wizard offers it.
+  The logging configuration documents only appId and connectionString, without
+  an ingestion identity selector. Omitting it avoids an unverified integration
+  with Entra-only shared monitoring and removes the AppInsights module inputs.
+  This does not claim that agent infrastructure telemetry reaches the workspace.
+  Do not invent diagnosticSettings categories or weaken shared ingestion controls.
+  Before adding logging later, verify managed-identity support, or explicitly
+  approve a dedicated component if local authentication is required. If the
+  live service imposes undocumented mandatory logging, report a deployment
+  blocker rather than falling back to local authentication.
 * The operator needs resource creation and agent-scoped RBAC assignment rights.
   The assigned Administrator role can later configure the agent; this deployment
   does not configure those workflows. Its UUID is verified in Microsoft's sample.
+  The permissions documentation explicitly says that without assigned resource
+  groups, the managed identity has no permissions. Portal setup assigns wider
+  resource roles only when those integrations/scopes are added. This ARM module
+  does not use that portal workflow and declares exactly one agent-scoped user
+  role assignment. It never assigns the deployer's identity automatically.
 * The browser must reach *.azuresre.ai. The returned agentEndpoint is a public
   service/UI endpoint, not the private AKS gateway. This module does not configure
   private ingress or claim that the service is protected by APIM/Front Door.
@@ -47,8 +54,7 @@ Prerequisites and boundaries
   no connectors or chat activity (evaluation offers may temporarily waive it).
   Active flow, Application Insights and workspace usage are charged separately.
 * Cleanup must include the agent, its ${name}-identity UAMI, and its agent-scoped
-  operator role assignment. An externally supplied monitoring component is not
-  owned by this module and must not be deleted implicitly.
+  operator role assignment. This module owns no monitoring components.
 
 Validation
 ----------
@@ -62,11 +68,14 @@ Verified official sources (2026-12-31)
 https://learn.microsoft.com/azure/templates/microsoft.app/2026-07-01/agents
 https://learn.microsoft.com/azure/sre-agent/create-and-set-up
 https://learn.microsoft.com/azure/sre-agent/agent-identity
+https://learn.microsoft.com/azure/sre-agent/permissions#default-state
 https://learn.microsoft.com/azure/sre-agent/supported-regions
 https://learn.microsoft.com/azure/sre-agent/model-provider-selection
 https://learn.microsoft.com/azure/sre-agent/pricing-billing
 https://learn.microsoft.com/azure/sre-agent/api-reference
 https://github.com/microsoft/sre-agent/blob/main/labs/starter-lab/infra/modules/sre-agent.bicep
+https://github.com/Azure/azure-rest-api-specs/blob/main/specification/app/resource-manager/Microsoft.App/SreAgent/stable/2026-07-01/sreagent.json
+https://github.com/Azure/azure-rest-api-specs/blob/main/specification/app/resource-manager/Microsoft.App/SreAgent/agent.models.tsp
 
 The general API-reference article still describes an older preview API. The
 stable ARM template reference above is authoritative for this module's writable

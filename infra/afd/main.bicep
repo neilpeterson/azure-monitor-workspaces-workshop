@@ -7,17 +7,19 @@ param wafPolicyName string
 param apimHostname string
 param workspaceResourceId string
 param environment string
+@description('Caller ownership tags, merged over component defaults.')
+param tags object = {}
 
-var tags = {
+var resourceTags = union({
   workshop: 'aks-api-health-model'
   environment: environment
   component: 'afd'
-}
+}, tags)
 
 resource profile 'Microsoft.Cdn/profiles@2024-09-01' = {
   name: profileName
   location: 'global'
-  tags: tags
+  tags: resourceTags
   sku: {
     name: 'Premium_AzureFrontDoor'
   }
@@ -30,7 +32,7 @@ resource endpoint 'Microsoft.Cdn/profiles/afdEndpoints@2024-09-01' = {
   parent: profile
   name: endpointName
   location: 'global'
-  tags: tags
+  tags: resourceTags
   properties: {
     enabledState: 'Enabled'
   }
@@ -98,7 +100,7 @@ resource route 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-09-01' = {
 resource waf 'Microsoft.Network/frontDoorWebApplicationFirewallPolicies@2024-02-01' = {
   name: wafPolicyName
   location: 'global'
-  tags: tags
+  tags: resourceTags
   sku: {
     name: 'Premium_AzureFrontDoor'
   }

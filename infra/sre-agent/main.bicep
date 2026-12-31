@@ -1,8 +1,9 @@
 targetScope = 'resourceGroup'
 
 // Verified API: https://learn.microsoft.com/azure/templates/microsoft.app/2026-07-01/agents
-// Platform logs below are not a workload telemetry connector. No resource scopes,
-// knowledge graph, incident integrations, Agent ID, or remediation permissions are provisioned.
+// The stable Swagger makes logConfiguration optional. Omit the unverified
+// connection-string integration rather than weaken Entra-only shared monitoring.
+// No resource scopes, connectors, Agent ID, or remediation permissions are provisioned.
 param name string
 @description('Independent SRE region; verify subscription onboarding and provider availability in https://sre.azure.com before deployment.')
 param location string
@@ -18,29 +19,28 @@ param operatorPrincipalId string
   'ServicePrincipal'
 ])
 param operatorPrincipalType string = 'User'
-param applicationInsightsAppId string
-@secure()
-param applicationInsightsConnectionString string
 param environment string
+@description('Caller ownership tags, merged over component defaults.')
+param tags object = {}
 
 // Official role UUID: microsoft/sre-agent labs/starter-lab/infra/modules/sre-agent.bicep.
 var administratorRoleId = 'e79298df-d852-4c6d-84f9-5d13249d1e55'
-var tags = {
+var resourceTags = union({
   workshop: 'aks-api-health-model'
   environment: environment
   component: 'sre-agent'
-}
+}, tags)
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${name}-identity'
   location: location
-  tags: tags
+  tags: resourceTags
 }
 
 resource agent 'Microsoft.App/agents@2026-07-01' = {
   name: name
   location: location
-  tags: tags
+  tags: resourceTags
   identity: {
     type: 'SystemAssigned,UserAssigned'
     userAssignedIdentities: {
@@ -57,12 +57,6 @@ resource agent 'Microsoft.App/agents@2026-07-01' = {
       mode: 'ReadOnly'
       accessLevel: 'Low'
       identity: identity.id
-    }
-    logConfiguration: {
-      applicationInsightsConfiguration: {
-        appId: applicationInsightsAppId
-        connectionString: applicationInsightsConnectionString
-      }
     }
     upgradeChannel: 'Stable'
   }

@@ -24,6 +24,8 @@ param applicationInsightsName string
 @secure()
 param applicationInsightsConnectionString string
 param environment string
+@description('Caller ownership tags, merged over component defaults.')
+param tags object = {}
 @minValue(1)
 param rateLimitCalls int = 60
 @minValue(1)
@@ -37,11 +39,11 @@ var globalPolicy = replace(replace(replace(policyWithIdentity, '__ALLOWED_USERS_
 resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   name: name
   location: location
-  tags: {
+  tags: union({
     workshop: 'aks-api-health-model'
     environment: environment
     component: 'apim'
-  }
+  }, tags)
   sku: {
     name: 'Developer'
     capacity: 1
