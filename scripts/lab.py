@@ -409,9 +409,16 @@ def build_images(config, registry):
                 report = lab_directory(config) / f"{service}-scan.txt"
                 report.parent.mkdir(parents=True, exist_ok=True)
                 print(f"Scanning {image}; report: {report}")
-                run(["trivy", "image", "--image-src", "remote", "--scanners", "vuln",
-                     "--severity", "HIGH,CRITICAL", "--exit-code", "1", "--output", report, image],
-                    env=env, timeout=900)
+                try:
+                    run(["trivy", "image", "--image-src", "remote", "--scanners", "vuln",
+                         "--severity", "HIGH,CRITICAL", "--exit-code", "1", "--no-progress",
+                         "--output", report, image], env=env, timeout=900)
+                except LabError as exc:
+                    raise LabError(
+                        f"{service} image scan failed; no new runtime image manifest was saved. "
+                        f"Check {report} for HIGH/CRITICAL findings, or the scanner error below "
+                        f"if scanning could not complete.\n{exc}"
+                    ) from exc
                 az("acr", "repository", "update", "--name", name, "--image", tag,
                    "--write-enabled", "false", "--subscription", subscription)
                 images[service] = image

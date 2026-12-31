@@ -111,6 +111,17 @@ def test_existing_images_are_rescanned_without_starting_pool(builds):
     assert len([args for args in commands if args[:2] == ["trivy", "image"]]) == 2
 
 
+def test_scan_failure_identifies_report_and_preserves_scanner_error(builds):
+    config, registry, options, _, directory = builds
+    options["fail_scan"] = True
+    with pytest.raises(lab.LabError) as error:
+        lab.build_images(config, registry)
+    message = str(error.value)
+    assert str(directory / "catalog-scan.txt") in message
+    assert "HIGH vulnerability found" in message
+    assert "no new runtime image manifest was saved" in message
+
+
 @pytest.mark.parametrize("failure", ["fail_build", "fail_scan"])
 def test_failure_scales_down_pool_and_does_not_publish_runtime_digests(builds, failure):
     config, registry, options, calls, directory = builds
