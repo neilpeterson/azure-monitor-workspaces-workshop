@@ -70,6 +70,15 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.LabError, "shared reference"):
                 lab.validate_config(config, "context")
 
+    def test_registry_proxy_override_must_be_a_single_public_ip(self):
+        config = configuration()
+        config["developerAccess"]["registryPublicIpv4Cidr"] = "8.8.4.4/32"
+        lab.validate_config(config, "acr")
+        for cidr in ("0.0.0.0/0", "8.8.4.0/24", "10.0.0.1/32", "<PROXY_IP>/32"):
+            config["developerAccess"]["registryPublicIpv4Cidr"] = cidr
+            with self.subTest(cidr=cidr), self.assertRaises(lab.LabError):
+                lab.validate_config(config, "acr")
+
     def test_lab_naming_prefix_is_supported_without_allowing_longer_names(self):
         config = configuration()
         config["deployment"]["namePrefix"] = "health-model-msft-lab"

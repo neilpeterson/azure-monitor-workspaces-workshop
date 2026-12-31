@@ -4,7 +4,7 @@ SRE Agent resource-only deployment
 This component uses the verified stable Microsoft.App/agents@2026-07-01 API.
 It provisions a system-assigned identity, an owned user-assigned identity, and
 SRE Agent Administrator for the configured operator only at the agent scope.
-ReadOnly/Low action configuration is defense in depth: neither identity receives
+Review/Low action configuration is defense in depth: neither identity receives
 workload, subscription, Kubernetes, or remediation permissions. No connectors,
 managed resource scopes, Agent ID, incident integrations, or custom logic are
 configured. Deployment is not evidence that the agent can investigate this lab.

@@ -54,7 +54,7 @@ resource agent 'Microsoft.App/agents@2026-07-01' = {
       name: modelName
     })
     actionConfiguration: {
-      mode: 'ReadOnly'
+      mode: 'Review'
       accessLevel: 'Low'
       identity: identity.id
     }

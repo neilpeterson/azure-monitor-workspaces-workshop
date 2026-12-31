@@ -148,9 +148,12 @@ def validate_config(config, component="all"):
         raise LabError("Refusing to target an existing shared reference resource group")
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,20}", deployment["namePrefix"]):
         raise LabError("namePrefix must be 3-21 lowercase letters/digits/hyphens, starting with a letter")
-    if "developerAccess.publicIpv4Cidr" in fields:
+    cidr_fields = [field for field in fields if field == "developerAccess.publicIpv4Cidr"]
+    if "acr" in selected and config["developerAccess"].get("registryPublicIpv4Cidr") is not None:
+        cidr_fields.append("developerAccess.registryPublicIpv4Cidr")
+    for field in cidr_fields:
         try:
-            cidr = ipaddress.ip_network(config["developerAccess"]["publicIpv4Cidr"], strict=True)
+            cidr = ipaddress.ip_network(value_at(config, field), strict=True)
         except ValueError as exc:
             raise LabError("Developer access requires a single explicit public IPv4 /32") from exc
         if cidr.version != 4 or cidr.prefixlen != 32 or not cidr.network_address.is_global:

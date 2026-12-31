@@ -45,6 +45,9 @@ Do not overwrite an existing lab parameter file with the copy command. Replace a
 relevant placeholders, including an Entra group for AKS administrators and a
 single explicit public developer `/32`. The group, subscription and tenant are
 selected from the resolved configuration, never the Azure CLI's default account.
+If an HTTPS proxy gives ACR a different source IP, set the optional
+`developerAccess.registryPublicIpv4Cidr` to the public `/32` observed in ACR's
+firewall response. This replaces only ACR's developer rule, not SQL/AKS access.
 
 ## Temporary anonymous API access
 

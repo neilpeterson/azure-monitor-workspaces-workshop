@@ -11,7 +11,7 @@ module acr '../acr/main.bicep' = {
     privateEndpointSubnetResourceId: dependencies.network.privateEndpointSubnetId
     privateDnsZoneResourceId: dependencies.network.acrPrivateDnsZoneResourceId
     buildSubnetResourceId: dependencies.network.buildSubnetId
-    developerIpAddress: split(config.developerAccess.publicIpv4Cidr, '/')[0]
+    developerIpAddress: split(config.developerAccess.?registryPublicIpv4Cidr ?? config.developerAccess.publicIpv4Cidr, '/')[0]
     developerPrincipalId: config.developerAccess.principalObjectId
     tags: union(config.tags, {
       workshop: 'aks-health-model-lab'
