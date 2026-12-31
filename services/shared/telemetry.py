@@ -16,8 +16,10 @@ def configure_telemetry() -> None:
         return
 
     from azure.monitor.opentelemetry import configure_azure_monitor
+    from azure.identity import DefaultAzureCredential, WorkloadIdentityCredential
 
-    configure_azure_monitor()
+    credential = WorkloadIdentityCredential() if os.getenv("AZURE_FEDERATED_TOKEN_FILE") else DefaultAzureCredential()
+    configure_azure_monitor(credential=credential, sampling_ratio=1.0, storage_directory="/tmp/azure-monitor")
 
 
 def telemetry_enabled() -> bool:

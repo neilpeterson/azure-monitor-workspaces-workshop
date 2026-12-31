@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from urllib.parse import quote_plus
 
-from sqlalchemy import MetaData, create_engine, event, text
+from sqlalchemy import MetaData, create_engine, event, select, text
 from sqlalchemy.engine import Engine
 
 from shared.telemetry import telemetry_enabled
@@ -17,14 +17,14 @@ _SQL_COPT_SS_ACCESS_TOKEN = 1256
 _SQL_TOKEN_SCOPE = "https://database.windows.net/.default"
 
 
-def create_db_engine() -> Engine:
+def create_db_engine(*, credential=None) -> Engine:
     """Create an engine from DATABASE_URL (local dev/tests) or SQL_SERVER + SQL_DATABASE (Azure SQL)."""
     url = os.getenv("DATABASE_URL")
     if url:
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
         engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True)
     else:
-        engine = _create_azure_sql_engine(os.environ["SQL_SERVER"], os.environ["SQL_DATABASE"])
+        engine = _create_azure_sql_engine(os.environ["SQL_SERVER"], os.environ["SQL_DATABASE"], credential)
 
     if telemetry_enabled():
         from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
@@ -33,11 +33,12 @@ def create_db_engine() -> Engine:
     return engine
 
 
-def _create_azure_sql_engine(server: str, database: str) -> Engine:
+def _create_azure_sql_engine(server: str, database: str, credential=None) -> Engine:
     from azure.identity import DefaultAzureCredential, WorkloadIdentityCredential
 
     # In AKS the workload identity webhook injects AZURE_FEDERATED_TOKEN_FILE; elsewhere fall back to az login etc.
-    credential = WorkloadIdentityCredential() if os.getenv("AZURE_FEDERATED_TOKEN_FILE") else DefaultAzureCredential()
+    if credential is None:
+        credential = WorkloadIdentityCredential() if os.getenv("AZURE_FEDERATED_TOKEN_FILE") else DefaultAzureCredential()
 
     odbc = (
         "Driver={ODBC Driver 18 for SQL Server};"
@@ -60,16 +61,25 @@ def _create_azure_sql_engine(server: str, database: str) -> Engine:
             _SQL_COPT_SS_ACCESS_TOKEN: struct.pack(f"<I{len(token)}s", len(token), token)
         }
 
+    @event.listens_for(engine, "connect")
+    def _limit_query_time(connection, connection_record):
+        connection.timeout = 10
+
     return engine
 
 
 class Database:
-    """Owns the engine and lazily creates the service's schema, so pods can start while SQL is unreachable."""
+    """Local SQLite initializes lazily; deployed services only validate existing tables."""
 
     def __init__(self, engine: Engine, metadata: MetaData, seed: Callable[[Engine], None] | None = None):
         self.engine = engine
         self._metadata = metadata
         self._seed = seed
+        self._mode = os.getenv("DATABASE_INIT_MODE", "local" if engine.dialect.name == "sqlite" else "runtime")
+        if self._mode not in {"local", "runtime"}:
+            raise ValueError("DATABASE_INIT_MODE must be local or runtime")
+        if self._mode == "local" and engine.dialect.name != "sqlite":
+            raise ValueError("local initialization is only supported for SQLite; run the privileged bootstrap")
         self._schema_ready = False
         self._lock = threading.Lock()
 
@@ -79,9 +89,14 @@ class Database:
         with self._lock:
             if self._schema_ready:
                 return
-            self._metadata.create_all(self.engine)
-            if self._seed and os.getenv("SEED_SAMPLE_DATA", "true").lower() == "true":
-                self._seed(self.engine)
+            if self._mode == "local":
+                self._metadata.create_all(self.engine)
+                if self._seed and os.getenv("SEED_SAMPLE_DATA", "true").lower() == "true":
+                    self._seed(self.engine)
+            else:
+                with self.engine.connect() as conn:
+                    for table in self._metadata.sorted_tables:
+                        conn.execute(select(table).limit(0))
             self._schema_ready = True
             logger.info("Database schema is ready")
 

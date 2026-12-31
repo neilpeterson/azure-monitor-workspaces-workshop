@@ -1,0 +1,18 @@
+{
+  "apiVersion": "v1",
+  "kind": "Namespace",
+  "metadata": {
+    "name": "inventory",
+    "annotations": {
+      "health-model-lab/transport-exception": "Private APIM-to-Gateway and pod-to-pod application HTTP is unencrypted.",
+      "health-model-lab/egress-exception": "Public TCP443 permits Entra and Monitor; standard NetworkPolicy cannot restrict FQDNs. Private/metadata destinations are excluded."
+    },
+    "labels": {
+      "app.kubernetes.io/part-of": "health-model-lab",
+      "pod-security.kubernetes.io/enforce": "restricted",
+      "pod-security.kubernetes.io/enforce-version": "latest",
+      "pod-security.kubernetes.io/audit": "restricted",
+      "pod-security.kubernetes.io/warn": "restricted"
+    }
+  }
+}
