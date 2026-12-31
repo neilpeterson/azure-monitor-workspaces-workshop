@@ -1,0 +1,8 @@
+let role = tostring(dynamic(__ROLE_JSON__)[0]);
+let appId = tostring(dynamic(__APP_ID_JSON__)[0]);
+AppDependencies
+| where TimeGenerated between (ago(7m) .. ago(2m))
+| where _ResourceId =~ appId and AppRoleName == role
+| where DependencyType has "SQL"
+| summarize Observed=count(), Requests=sum(ItemCount), Failed=sumif(ItemCount, Success == false)
+| project value=iff(Observed < 5, real(null), 100.0 * Failed / Requests)
