@@ -30,6 +30,16 @@ DEPENDENCIES = {
 }
 OWNER_TAG = "aks-health-model-lab"
 PROTECTED_GROUPS = {"rg-sc-api-gateway-msft-lab", "rg-prometheus-lab-001-msft"}
+PROVIDERS = {
+    "monitoring": {"Microsoft.Insights", "Microsoft.OperationalInsights"},
+    "network": {"Microsoft.Network", "Microsoft.Insights"},
+    "acr": {"Microsoft.ContainerRegistry", "Microsoft.Network", "Microsoft.Authorization"},
+    "aks": {"Microsoft.ContainerService", "Microsoft.ManagedIdentity", "Microsoft.Insights", "Microsoft.Authorization"},
+    "sql": {"Microsoft.Sql", "Microsoft.Network", "Microsoft.ManagedIdentity"},
+    "afd": {"Microsoft.Cdn", "Microsoft.Network", "Microsoft.Insights"},
+    "apim": {"Microsoft.ApiManagement", "Microsoft.Authorization"},
+    "sre-agent": {"Microsoft.App", "Microsoft.ManagedIdentity", "Microsoft.Authorization"},
+}
 
 
 class LabError(Exception):
@@ -122,6 +132,12 @@ def validate_config(config, component="all"):
         fields.append("healthModel.location")
     for field in fields:
         value_at(config, field)
+    for field in ("developerAccess.principalObjectId", "sqlAdmin.objectId", "sreAgent.operatorObjectId"):
+        if field in fields:
+            try:
+                uuid.UUID(value_at(config, field))
+            except (ValueError, TypeError) as exc:
+                raise LabError(f"{field} must be an Entra object UUID") from exc
     deployment = config["deployment"]
     for name in ("subscriptionId", "tenantId"):
         try:
@@ -187,6 +203,16 @@ def check_account(config):
         raise LabError("Selected subscription belongs to a different tenant")
     if account.get("state") != "Enabled":
         raise LabError("Selected subscription is not enabled")
+
+
+def check_providers(config, component):
+    selected = COMPONENTS if component == "all" else (component,)
+    namespaces = set().union(*(PROVIDERS.get(name, set()) for name in selected))
+    for namespace in sorted(namespaces):
+        provider = az_json("provider", "show", "--namespace", namespace,
+                           "--subscription", config["deployment"]["subscriptionId"])
+        if provider.get("registrationState") != "Registered":
+            raise LabError(f"Register {namespace} in the selected subscription before deployment")
 
 
 def scope(config):
@@ -294,9 +320,16 @@ def local_check():
     if (ROOT / "infra/deployments/main.bicep").exists():
         binding = parameter_binding(ROOT / "infra/parameters/base.bicepparam", "main")
         az("bicep", "build-params", "--file", binding, "--stdout")
-    run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], timeout=300)
+    run_tests()
     run(["git", "diff", "--check"], timeout=30)
-    print("Bicep templates/parameter bindings and deployment unit tests passed.")
+    print("Bicep templates/parameter bindings, services, and deployment/runtime tests passed.")
+
+
+def run_tests():
+    if sys.version_info < (3, 10):
+        raise LabError("Use Python 3.12+ with the documented service/dev requirements; set PYTHON or activate .venv")
+    for paths in (["services/catalog/tests"], ["services/inventory/tests"], ["tests", "services/test_smoke.py"]):
+        print(run([sys.executable, "-m", "pytest", *paths, "-q"], timeout=300).strip())
 
 
 def require_tools(*tools):
@@ -306,7 +339,7 @@ def require_tools(*tools):
 
 
 def runtime_preflight():
-    require_tools("docker", "kubectl", "kubelogin")
+    require_tools("docker", "trivy", "kubectl", "kubelogin")
     run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
     if sys.version_info < (3, 10):
         raise LabError("Activate the documented Python 3.12+ virtual environment for bootstrap")
@@ -324,7 +357,7 @@ def lab_directory(config):
 
 
 def build_images(config, registry):
-    require_tools("docker")
+    require_tools("docker", "trivy")
     run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
     if run(["git", "status", "--porcelain", "--untracked-files=normal"]).strip():
         raise LabError("Commit source changes before building immutable commit-tagged images")
@@ -346,6 +379,8 @@ def build_images(config, registry):
             print(f"Building {service} image for linux/amd64")
             run(["docker", "build", "--platform", "linux/amd64", "--file",
                  ROOT / f"services/{service}/Dockerfile", "--tag", image, ROOT / "services"])
+            run(["trivy", "image", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
+                 "--exit-code", "1", image], timeout=900)
             # A bounded retry handles transient upload/RBAC propagation failures.
             for attempt in range(3):
                 try:
@@ -355,6 +390,10 @@ def build_images(config, registry):
                     if attempt == 2:
                         raise
                     time.sleep(10 * (attempt + 1))
+        else:
+            run(["docker", "pull", image])
+            run(["trivy", "image", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
+                 "--exit-code", "1", image], timeout=900)
         metadata = az_json(
             "acr", "repository", "show", "--name", name, "--image", f"{repository}:{commit}",
             "--subscription", config["deployment"]["subscriptionId"],
@@ -398,7 +437,7 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--params", default="infra/parameters/msft-lab.bicepparam")
     commands = result.add_subparsers(dest="action", required=True)
-    for name in ("check", "plan", "images", "bootstrap", "apps", "smoke", "traffic", "reset"):
+    for name in ("check", "test", "plan", "images", "bootstrap", "render", "apps", "smoke", "traffic", "reset"):
         commands.add_parser(name)
     for name in ("deploy", "what-if"):
         sub = commands.add_parser(name)
@@ -424,6 +463,9 @@ def main(argv=None):
         if args.action == "check":
             local_check()
             return 0
+        if args.action == "test":
+            run_tests()
+            return 0
         bicep_preflight()
         config = load_config(args.params)
         component = getattr(args, "component", "context")
@@ -436,6 +478,8 @@ def main(argv=None):
         if args.action == "destroy":
             destroy(config, args.confirm)
             return 0
+        if args.action in ("deploy", "what-if"):
+            check_providers(config, component)
         check_group(config, create=args.action == "deploy")
         if args.action in ("deploy", "what-if"):
             if args.action == "what-if" and component == "all":
@@ -459,6 +503,7 @@ def runtime_actions(config, actions, args):
         "images": ("acr",),
         "bootstrap": ("sql",),
         "apps": ("network", "aks", "sql", "monitoring"),
+        "render": ("network", "aks", "sql", "monitoring"),
         "smoke": ("afd",),
         "traffic": ("afd",),
         "fault": ("aks",),
@@ -476,7 +521,7 @@ def runtime_actions(config, actions, args):
         env = dict(os.environ)
         if action in ("apps", "fault", "reset"):
             env = cluster_environment(config, state["aks"])
-        if action == "apps":
+        if action in ("apps", "render"):
             image_path = directory / "images.json"
             if not image_path.is_file():
                 raise LabError("No image digests for this environment; run make images first")
@@ -487,13 +532,20 @@ def runtime_actions(config, actions, args):
             sys.executable, ROOT / "scripts/runtime.py", command,
             "--config", config_path, "--state", state_path,
         ]
-        arguments.append("--execute")
+        if action != "render":
+            arguments.append("--execute")
         if action in ("smoke", "traffic"):
             arguments += ["--url", state["afd"]["endpointUrl"]]
         if action == "fault":
             arguments += ["--service", args.service, "--error-rate", args.error_rate,
                           "--latency-ms", args.latency_ms]
-        print(run(arguments, env=env, timeout=1800).strip())
+        result = run(arguments, env=env, timeout=1800).strip()
+        if action == "render":
+            manifest = directory / "runtime.json"
+            write_private(manifest, result + "\n")
+            print(f"Rendered manifests: {manifest}")
+        else:
+            print(result)
 
 
 if __name__ == "__main__":

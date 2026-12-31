@@ -1,4 +1,4 @@
-PYTHON ?= python3
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 PARAMS ?= infra/parameters/msft-lab.bicepparam
 COMPONENTS := monitoring network acr aks sql afd apim sre-agent health-model
 SELECTED := $(filter $(COMPONENTS),$(MAKECMDGOALS))
@@ -6,7 +6,7 @@ LAB := $(PYTHON) scripts/lab.py --params "$(PARAMS)"
 
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
-.PHONY: help check test plan deploy what-if images bootstrap apps smoke traffic fault reset destroy $(COMPONENTS) $(addprefix deploy-,$(COMPONENTS))
+.PHONY: help check test plan deploy what-if images bootstrap render apps smoke traffic fault reset destroy $(COMPONENTS) $(addprefix deploy-,$(COMPONENTS))
 
 ifneq ($(filter deploy,$(MAKECMDGOALS)),)
 ifneq ($(word 2,$(SELECTED)),)
@@ -33,7 +33,7 @@ check:
 	@$(LAB) check
 
 test:
-	@$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
+	@$(LAB) test
 
 plan:
 	@$(LAB) plan
@@ -50,7 +50,7 @@ $(COMPONENTS):
 what-if:
 	@$(LAB) what-if --component "$(or $(COMPONENT),all)" $(if $(filter 1,$(ENABLE_HEALTH_MODEL)),--enable-health-model,)
 
-images bootstrap apps smoke traffic reset:
+images bootstrap render apps smoke traffic reset:
 	@$(LAB) $@
 
 fault:

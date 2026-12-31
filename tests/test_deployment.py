@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import subprocess
@@ -86,7 +87,7 @@ class DeploymentTests(unittest.TestCase):
                 lab.outputs(configuration(), "network")
 
     def test_deploy_sql_only_dispatches_sql(self):
-        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "check_account"), patch.object(lab, "check_group"), patch.object(lab, "deploy_component") as deploy:
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "check_account"), patch.object(lab, "check_providers"), patch.object(lab, "check_group"), patch.object(lab, "deploy_component") as deploy:
             self.assertEqual(lab.main(["deploy", "--component", "sql"]), 0)
             self.assertEqual(deploy.call_count, 1)
             self.assertEqual(deploy.call_args.args[2], "sql")
@@ -138,7 +139,7 @@ class DeploymentTests(unittest.TestCase):
         def azure_call(*args):
             for arg in args:
                 if isinstance(arg, str) and arg.startswith("@"):
-                    assignments.update(__import__("json").loads(Path(arg[1:]).read_text()))
+                    assignments.update(json.loads(Path(arg[1:]).read_text()))
             return "{}"
 
         with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
@@ -149,6 +150,22 @@ class DeploymentTests(unittest.TestCase):
         with patch.object(lab, "require_tools"), patch.object(lab, "run", side_effect=["1", " M services/app.py"]):
             with self.assertRaisesRegex(lab.LabError, "Commit source"):
                 lab.build_images(configuration(), {})
+
+    def test_unregistered_provider_blocks_deployment(self):
+        with patch.object(lab, "az_json", return_value={"registrationState": "NotRegistered"}):
+            with self.assertRaisesRegex(lab.LabError, "Register"):
+                lab.check_providers(configuration(), "sql")
+
+    def test_render_does_not_mutate_cluster_and_saves_private_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "images.json").write_text("{}")
+            with patch.object(lab, "lab_directory", return_value=directory), patch.object(lab, "outputs", return_value={}), patch.object(lab, "cluster_environment") as cluster, patch.object(lab, "run", return_value='{"kind":"List","items":[]}') as run:
+                lab.runtime_actions(configuration(), ("render",), None)
+                cluster.assert_not_called()
+                self.assertNotIn("--execute", run.call_args.args[0])
+                self.assertEqual(json.loads((directory / "runtime.json").read_text())["kind"], "List")
+                self.assertEqual((directory / "runtime.json").stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

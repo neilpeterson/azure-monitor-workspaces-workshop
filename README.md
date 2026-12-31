@@ -89,7 +89,9 @@ See [troubleshooting](docs/troubleshooting.md) for connectivity and identity iss
 
 Both services also expose `GET /healthz` (process is up) and `GET /readyz` (the service's own database is reachable), plus OpenAPI docs at `/docs`. Inventory readiness deliberately ignores Catalog, so a Catalog outage blocks stock adjustments (`503`) while stock reads keep working.
 
-On first start, each service creates its tables and seeds five sample SKUs (`SKU-1001` to `SKU-1005`). Set `SEED_SAMPLE_DATA=false` to skip seeding.
+Local SQLite development creates tables and seeds five sample SKUs (`SKU-1001`
+to `SKU-1005`). Azure SQL uses explicit privileged bootstrap; deployed APIs only
+validate existing tables and operate on data.
 
 ### Configuration
 
@@ -97,6 +99,8 @@ On first start, each service creates its tables and seeds five sample SKUs (`SKU
 | --- | --- | --- |
 | `SQL_SERVER`, `SQL_DATABASE` | Both | Azure SQL server FQDN and database name. Authentication uses Microsoft Entra: workload identity in AKS, `DefaultAzureCredential` elsewhere. |
 | `DATABASE_URL` | Both | SQLAlchemy URL that overrides the Azure SQL settings, e.g. `sqlite:///./catalog.db` for local development. |
+| `DATABASE_INIT_MODE` | Both | `runtime` for Azure SQL: no DDL or seeding. `local` permits automatic initialization only with SQLite. |
+| `SEED_SAMPLE_DATA` | Both | Enables local sample data; deployed workloads set `false`. Privileged bootstrap prepares the Azure SQL data separately. |
 | `CATALOG_URL` | Inventory | Catalog base URL. Default: `http://catalog-api`. |
 | `CATALOG_TIMEOUT_SECONDS` | Inventory | Timeout for Catalog calls. Default: `2`. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Both | Enables OpenTelemetry export (requests, dependencies, SQL, logs) to Application Insights. |
