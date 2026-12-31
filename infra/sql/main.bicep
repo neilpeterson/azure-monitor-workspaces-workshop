@@ -1,52 +1,38 @@
-// Azure SQL for the inventory lab: one logical server, one database per API, and one
-// workload identity per API that AKS pods use to sign in with Microsoft Entra (no passwords).
 targetScope = 'resourceGroup'
 
-@description('Azure region for all resources.')
-param location string = resourceGroup().location
-
-@description('Short prefix used in resource names.')
-param namePrefix string = 'inventory-lab'
-
-@description('Logical SQL server name. Must be globally unique.')
-param sqlServerName string = 'sql-${namePrefix}-${uniqueString(resourceGroup().id)}'
-
-@description('Display name of the Microsoft Entra principal that administers the SQL server. Defaults to the deploying user.')
-param sqlAdminLogin string = deployer().userPrincipalName
-
-@description('Object ID of the Microsoft Entra SQL administrator. Defaults to the deploying user.')
-param sqlAdminObjectId string = deployer().objectId
-
+param namePrefix string
+param sqlServerName string
+param location string
+@description('Display name of the explicitly configured Entra administrator; no deployer identity assumptions.')
+param sqlAdminLogin string
+param sqlAdminObjectId string
 @allowed(['User', 'Group', 'Application'])
 param sqlAdminPrincipalType string = 'User'
-
-@description('OIDC issuer URL of the AKS cluster (az aks show --query oidcIssuerProfile.issuerUrl).')
 param aksOidcIssuerUrl string
-
-@description('Kubernetes namespace that the API service accounts live in.')
+param privateEndpointSubnetResourceId string
+param privateDnsZoneResourceId string
+@description('Reserved address in the private-endpoints subnet; used by the application SQL egress network policy.')
+param privateEndpointIpAddress string = '10.42.5.10'
+@description('Single developer public IPv4 address without CIDR suffix. The launcher must validate it.')
+@minLength(7)
+@maxLength(15)
+param developerIpAddress string
+param workspaceResourceId string
+param tags object = {}
 param kubernetesNamespace string = 'inventory'
+param databaseSkuName string = 'Basic'
+param databaseSkuTier string = 'Basic'
 
-@description('APIs that get their own database and workload identity. Each uses service account <name>-api.')
-param services array = ['catalog', 'inventory']
+var serviceNames = ['catalog', 'inventory']
 
-@description('Database SKU. Basic avoids serverless auto-pause, which would add noise to health signals.')
-param databaseSku object = {
-  name: 'Basic'
-  tier: 'Basic'
-}
-
-@description('Allow connections from Azure services (needed for AKS egress without a private endpoint).')
-param allowAzureServices bool = true
-
-@description('Optional public IP allowed through the firewall, e.g. to run grant-access.sh from your machine.')
-param clientIpAddress string = ''
-
-resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' = {
+resource sqlServer 'Microsoft.Sql/servers@2025-01-01' = {
   name: sqlServerName
   location: location
+  tags: tags
   properties: {
     minimalTlsVersion: '1.2'
     publicNetworkAccess: 'Enabled'
+    restrictOutboundNetworkAccess: 'Enabled'
     administrators: {
       administratorType: 'ActiveDirectory'
       azureADOnlyAuthentication: true
@@ -58,60 +44,135 @@ resource sqlServer 'Microsoft.Sql/servers@2023-08-01-preview' = {
   }
 }
 
-resource allowAzure 'Microsoft.Sql/servers/firewallRules@2023-08-01-preview' = if (allowAzureServices) {
+// SQL treats the special 0.0.0.0 rule as "allow every Azure service", never as a single host.
+resource developerFirewall 'Microsoft.Sql/servers/firewallRules@2025-01-01' = if (developerIpAddress != '0.0.0.0') {
   parent: sqlServer
-  name: 'AllowAllWindowsAzureIps'
+  name: 'DeveloperOnly'
   properties: {
-    startIpAddress: '0.0.0.0'
-    endIpAddress: '0.0.0.0'
+    startIpAddress: developerIpAddress
+    endIpAddress: developerIpAddress
   }
 }
 
-resource allowClient 'Microsoft.Sql/servers/firewallRules@2023-08-01-preview' = if (!empty(clientIpAddress)) {
+resource connectionPolicy 'Microsoft.Sql/servers/connectionPolicies@2025-01-01' = {
   parent: sqlServer
-  name: 'AllowClientIp'
+  name: 'default'
   properties: {
-    startIpAddress: clientIpAddress
-    endIpAddress: clientIpAddress
+    // Redirect needs additional ports; Proxy keeps workload network policies at TCP 1433.
+    connectionType: 'Proxy'
   }
 }
 
-resource databases 'Microsoft.Sql/servers/databases@2023-08-01-preview' = [
-  for service in services: {
-    parent: sqlServer
-    name: service
-    location: location
-    sku: databaseSku
+resource databases 'Microsoft.Sql/servers/databases@2025-01-01' = [for service in serviceNames: {
+  parent: sqlServer
+  name: service
+  location: location
+  tags: tags
+  sku: { name: databaseSkuName, tier: databaseSkuTier }
+  properties: {
+    collation: 'SQL_Latin1_General_CP1_CI_AS'
+    requestedBackupStorageRedundancy: 'Local'
   }
-]
+}]
 
-resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = [
-  for service in services: {
-    name: 'id-${namePrefix}-${service}'
-    location: location
+resource encryption 'Microsoft.Sql/servers/databases/transparentDataEncryption@2025-01-01' = [for (service, i) in serviceNames: {
+  parent: databases[i]
+  name: 'current'
+  properties: { state: 'Enabled' }
+}]
+
+resource identities 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = [for service in serviceNames: {
+  name: 'id-${namePrefix}-${service}'
+  location: location
+  tags: tags
+}]
+
+resource federatedCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2024-11-30' = [for (service, i) in serviceNames: {
+  parent: identities[i]
+  name: 'aks-${service}-api'
+  properties: {
+    issuer: aksOidcIssuerUrl
+    subject: 'system:serviceaccount:${kubernetesNamespace}:${service}-api'
+    audiences: ['api://AzureADTokenExchange']
   }
-]
+}]
 
-resource federatedCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials@2023-01-31' = [
-  for (service, i) in services: {
-    parent: identities[i]
-    name: 'aks-${service}-api'
-    properties: {
-      issuer: aksOidcIssuerUrl
-      subject: 'system:serviceaccount:${kubernetesNamespace}:${service}-api'
-      audiences: ['api://AzureADTokenExchange']
-    }
+resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
+  name: 'pe-${sqlServerName}'
+  location: location
+  tags: tags
+  properties: {
+    subnet: { id: privateEndpointSubnetResourceId }
+    privateLinkServiceConnections: [{
+      name: 'sql'
+      properties: {
+        privateLinkServiceId: sqlServer.id
+        groupIds: ['sqlServer']
+      }
+    }]
+    ipConfigurations: [{
+      name: 'sql'
+      properties: {
+        groupId: 'sqlServer'
+        memberName: 'sqlServer'
+        privateIPAddress: privateEndpointIpAddress
+      }
+    }]
   }
-]
+}
 
+resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = {
+  parent: privateEndpoint
+  name: 'default'
+  properties: {
+    privateDnsZoneConfigs: [{
+      name: 'sql'
+      properties: { privateDnsZoneId: privateDnsZoneResourceId }
+    }]
+  }
+}
+
+resource auditing 'Microsoft.Sql/servers/auditingSettings@2025-01-01' = {
+  parent: sqlServer
+  name: 'default'
+  properties: {
+    state: 'Enabled'
+    isAzureMonitorTargetEnabled: true
+    // Do not collect SQL statement text or request bodies.
+    auditActionsAndGroups: ['SUCCESSFUL_DATABASE_AUTHENTICATION_GROUP', 'FAILED_DATABASE_AUTHENTICATION_GROUP']
+  }
+}
+
+resource databaseDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = [for (service, i) in serviceNames: {
+  name: 'workspace'
+  scope: databases[i]
+  properties: {
+    workspaceId: workspaceResourceId
+    logs: [
+      { category: 'Errors', enabled: true }
+      { category: 'Timeouts', enabled: true }
+      { category: 'SQLSecurityAuditEvents', enabled: true }
+    ]
+    metrics: [{ category: 'AllMetrics', enabled: true }]
+  }
+}]
+
+output resourceId string = sqlServer.id
 output sqlServerFqdn string = sqlServer.properties.fullyQualifiedDomainName
 output tenantId string = tenant().tenantId
-output services array = [
-  for (service, i) in services: {
-    name: service
-    database: databases[i].name
-    identityName: identities[i].name
-    clientId: identities[i].properties.clientId
-    serviceAccount: '${service}-api'
-  }
-]
+output inventoryDatabaseName string = databases[1].name
+output catalogDatabaseName string = databases[0].name
+output inventoryIdentityPrincipalId string = identities[1].properties.principalId
+output catalogIdentityPrincipalId string = identities[0].properties.principalId
+output inventoryIdentityClientId string = identities[1].properties.clientId
+output catalogIdentityClientId string = identities[0].properties.clientId
+output sqlPrivateEndpointIp string = privateEndpointIpAddress
+output services array = [for (service, i) in serviceNames: {
+  name: service
+  database: databases[i].name
+  identityName: identities[i].name
+  identityResourceId: identities[i].id
+  principalId: identities[i].properties.principalId
+  clientId: identities[i].properties.clientId
+  serviceAccount: '${service}-api'
+}]
