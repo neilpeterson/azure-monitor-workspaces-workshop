@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local workshop configuration and generated deployment parameters
+msft-lab.bicepparam
+infra/parameters/.generated/
