@@ -13,8 +13,6 @@ type WorkshopConfig = {
   }
   developerAccess: {
     publicIpv4Cidr: string
-    registryPublicIpv4Cidr: string?
-    sqlPublicIpv4Cidr: string?
     principalObjectId: string
   }
   network: {

@@ -3,6 +3,8 @@
 | Symptom | Check |
 | --- | --- |
 | Parameters rejected | Fill the reported field in ignored lab parameters; preserve nested properties using `...base.config.<section>`. Bicep must be 0.44.1+. |
+| `.bicepparam` rejects dependency JSON | Use the updated launcher: it compiles inherited parameters and template to ARM JSON, then merges dependency values into one private parameter document. Do not mix a `.bicepparam` file with an extra JSON parameter file. |
+| Firewall rejects a different client IP | Compare the service-reported IP with the configured developer `/32`. A proxy can use different or rotating egress for ACR, SQL, and AKS. Use approved stable egress; do not chase addresses by widening firewall ranges. |
 | Component dependency missing | Deploy the named prerequisite or inspect its `workshop-<component>` deployment status; do not copy old resource IDs between environments. |
 | AKS API inaccessible | Check the development host's real public NAT/VPN IPv4 against the configured `/32`, tenant/RBAC, and kubelogin. The public API allowlist does not expose application ingress. |
 | ACR build fails | Check scoped ACR Tasks permissions, preview pool region/quota, private DNS, build subnet egress/NAT, and ACR run logs. Redeploy network and ACR for older labs. Do not open the registry firewall to bypass failures. |

@@ -16,7 +16,7 @@ module sql '../sql/main.bicep' = {
     privateEndpointSubnetResourceId: dependencies.network.privateEndpointSubnetId
     privateDnsZoneResourceId: dependencies.network.sqlPrivateDnsZoneResourceId
     privateEndpointIpAddress: config.network.sqlPrivateEndpointIpAddress
-    developerIpAddress: split(config.developerAccess.?sqlPublicIpv4Cidr ?? config.developerAccess.publicIpv4Cidr, '/')[0]
+    developerIpAddress: split(config.developerAccess.publicIpv4Cidr, '/')[0]
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     tags: union(config.tags, {
       workshop: 'aks-health-model-lab'

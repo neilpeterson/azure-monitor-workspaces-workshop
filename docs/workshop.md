@@ -45,12 +45,11 @@ Do not overwrite an existing lab parameter file with the copy command. Replace a
 relevant placeholders, including an Entra group for AKS administrators and a
 single explicit public developer `/32`. The group, subscription and tenant are
 selected from the resolved configuration, never the Azure CLI's default account.
-If an HTTPS proxy gives ACR a different source IP, set the optional
-`developerAccess.registryPublicIpv4Cidr` to the public `/32` observed in ACR's
-firewall response. This replaces only ACR's developer rule, not SQL/AKS access.
-The optional `developerAccess.sqlPublicIpv4Cidr` similarly sets SQL's single
-developer rule when its observed egress differs. These require stable, verified
-addresses; do not expand to arbitrary proxy ranges.
+The deployment host must have stable egress matching that `/32` for ACR, SQL,
+and the AKS API. A general IP-check website can show a different address from
+service-specific proxies. Confirm the service-observed address; rotating proxy
+egress cannot be made reliable with a single-IP rule. Use an approved stable
+deployment path instead of expanding firewalls to arbitrary ranges.
 
 ## Temporary anonymous API access
 
