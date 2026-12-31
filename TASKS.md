@@ -3,8 +3,8 @@
 ## Status and review boundary
 
 **Implementation is integrated on `staging` for user testing, not merged to
-`main`. Initial Azure deployment has started; the running API is not yet
-validated.**
+`main`. Both API tiers are running and validated inside AKS; public end-to-end
+validation is waiting for an Azure-reported APIM upgrade outage to recover.**
 
 This plan is based on the original specification (since removed), `AGENTS.md`, the README, application
 code, Dockerfiles, and SQL deployment files. "Health Modules" in the specification
@@ -32,10 +32,10 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
 - Start user testing with [docs/workshop.md](docs/workshop.md). Populate the ignored
   lab file, provide the required infrastructure identity configuration and tools, review
   costs and controls, then deploy only a new isolated resource group.
-- Live region/quota/policy compatibility, resource provisioning, image builds and
-  vulnerability scans, private networking, identities, telemetry, SRE provisioning,
-  fault recovery, and cleanup are **not yet verified**. ACR Tasks/Trivy/ODBC tooling
-  and actual environment parameters are prerequisites, not simulated results.
+- Remaining live acceptance includes negative-access checks, trace correlation,
+  fault recovery, and cleanup. Provisioning and workload evidence is recorded
+  below. ACR Tasks/Trivy/ODBC tooling and actual environment parameters remain
+  prerequisites, not simulated results.
 - Complete organizational control applicability remains unverified; see
   [docs/controls.md](docs/controls.md). No SFI certification is claimed.
 - Health-model code is included as an explicit opt-in follow-on; it is excluded
@@ -52,19 +52,42 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   invalid/duplicate NSG rules, build-pool creation capacity, AKS node-group naming,
   SRE action/model fields, Dockerfile path resolution, and SQL principal-rename
   syntax discovered during the live attempt.
-- **Blocked:** this execution environment presents different, changing egress
+- **First attempt blocked:** this execution environment presented changing egress
   addresses to Azure data-plane services. Narrow ACR/SQL developer rules reject
   those connections; direct kubectl access times out. Temporary per-service
   overrides did not solve rotating egress and were removed. Original developer
   rules were restored; no broad firewall access or policy exemption was added.
-- Images have not passed a live build/scan cycle, database bootstrap is incomplete
+- At that point, images had not passed a live build/scan cycle, database bootstrap was incomplete
   (Catalog schema/seed may already exist), and application pods/end-to-end API
   checks are not complete. The build pool is returned to zero after attempts.
   The public Front Door `/stock` check returned HTTP 500 after APIM provisioned;
   this is not a validated running API.
-- Resume from an approved deployment host with stable service-facing egress
-  matching the developer `/32`. Source-level tests are not a substitute for the
-  remaining application and network acceptance checks.
+- Deployment requires approved stable service-facing egress matching the
+  developer `/32`. Source-level tests are not a substitute for the remaining
+  application and network acceptance checks.
+
+### Image remediation and workload validation (2026-12-31)
+
+- The Debian image failed the HIGH/CRITICAL gate after Trivy successfully
+  downloaded its database. Updated both Dockerfiles to Alpine 3.25 with current
+  OS packages and signature-verified Microsoft ODBC 18; no CVE exclusions or
+  severity-policy changes were added.
+- `make images` built both `linux/amd64` images from commit `4a0d057` in the private
+  ACR Tasks pool. Both full-image scans reported zero HIGH/CRITICAL findings;
+  immutable digest references were saved and the pool returned to zero.
+- `make bootstrap` initialized both databases successfully without changing the
+  developer firewall rules.
+- Fixed the Azure CLI kubeconfig cluster/context naming mismatch and supplied
+  the managed gateway's supported `RuntimeDefault` seccomp customization without
+  weakening restricted Pod Security.
+- `make apps` succeeded: both API deployments have two ready replicas; the
+  gateway is programmed at its private address and the HTTPRoute is accepted.
+  Stock reads and compensated adjustments passed inside AKS, exercising both
+  API tiers, workload identities, native ODBC, and SQL.
+- Public Front Door smoke validation returned HTTP 504. Azure Resource Health
+  subsequently reported APIM `Unavailable` / `Upgrading`, an unplanned transient
+  platform upgrade with an estimated recovery of 22:58 UTC. Public acceptance
+  remains pending until the service recovers and the smoke check passes.
 
 The review update records D2-D8 below, adds a shared placeholder parameter file
 and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.
@@ -348,9 +371,9 @@ access is rejected. Public-endpoint exceptions are explicit and source-reviewed.
   local credentials disabled where supported, OIDC, and workload identity.
 - [x] Configure node sizing, supported versions, upgrades, network policy, egress,
   monitoring hooks, and registry pull permissions appropriate to the lab.
-- [ ] Remotely build and publish both `linux/amd64` images from the existing `services/`
+- [x] Remotely build and publish both `linux/amd64` images from the existing `services/`
   build context; use immutable image references and retain build provenance.
-- [ ] Scan images/dependencies, remediate findings required by the agreed policy,
+- [x] Scan images/dependencies, remediate findings required by the agreed policy,
   and verify approved images can be pulled from AKS.
 
 **Exit:** Independently deployable ACR/AKS modules and two usable, identifiable
@@ -364,7 +387,7 @@ application images with validated access controls.
   public bootstrap/administration. No broad public SQL access.
 - [x] Make Entra admin configuration explicit for human or automation deployment;
   avoid assuming that every deployer is a user.
-- [ ] Run database principal/schema initialization from the allowlisted development
+- [x] Run database principal/schema initialization from the allowlisted development
   system using interactive Entra credentials, repeatable grants, and correct
   workload identity mapping.
 - [x] Separate privileged schema/seed initialization from runtime access where

@@ -435,7 +435,8 @@ def cluster_environment(config, cluster):
     directory = lab_directory(config)
     directory.mkdir(parents=True, exist_ok=True)
     kubeconfig = directory / "kubeconfig"
-    context = f"workshop-{config['deployment']['namePrefix']}"
+    # AKS renames both the context and cluster entry when --context is supplied.
+    context = cluster["clusterName"]
     az("aks", "get-credentials", *scope(config), "--name", cluster["clusterName"],
        "--file", kubeconfig, "--context", context, "--overwrite-existing")
     os.chmod(kubeconfig, 0o600)
