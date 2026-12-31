@@ -125,7 +125,7 @@ def validate_config(config, component="all"):
     if "acr" in selected:
         fields.append("developerAccess.principalObjectId")
     if "apim" in selected:
-        fields += ["auth.apiAudience", "auth.delegatedScope", "auth.allowedUserObjectIds", "apim.publisherName", "apim.publisherEmail"]
+        fields += ["apim.publisherName", "apim.publisherEmail"]
     if "sre-agent" in selected:
         fields += ["sreAgent.name", "sreAgent.location", "sreAgent.operatorObjectId", "sreAgent.modelProvider"]
     if "health-model" in selected:
@@ -164,15 +164,6 @@ def validate_config(config, component="all"):
                 uuid.UUID(group)
             except (ValueError, TypeError) as exc:
                 raise LabError("AKS admin group IDs must be UUIDs") from exc
-    if "apim" in selected:
-        users = config["auth"]["allowedUserObjectIds"]
-        if not isinstance(users, list) or not users:
-            raise LabError("auth.allowedUserObjectIds must contain permitted Entra user object IDs")
-        for user in users:
-            try:
-                uuid.UUID(user)
-            except (ValueError, TypeError) as exc:
-                raise LabError("Allowed user object IDs must be UUIDs") from exc
     if "apim" in selected and config["apim"].get("backendTransport") != "http":
         raise LabError("This lab implements private HTTP; HTTPS remains an explicit follow-up")
     if "network" in selected:
@@ -347,8 +338,6 @@ def runtime_preflight():
          "import pyodbc, azure.identity, sqlalchemy; "
          "assert 'ODBC Driver 18 for SQL Server' in pyodbc.drivers(), 'Install ODBC Driver 18 for SQL Server'"],
         timeout=30)
-    if not os.getenv("LAB_BEARER_TOKEN"):
-        raise LabError("Set LAB_BEARER_TOKEN securely for the API smoke test; never put it in parameters")
 
 
 def lab_directory(config):

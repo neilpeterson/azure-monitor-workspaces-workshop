@@ -9,8 +9,6 @@ param config = {
     resourceGroupName: '<RESOURCE_GROUP_NAME>'
     namePrefix: '<NAME_PREFIX>'
     environmentName: '<ENVIRONMENT_NAME>'
-    monthlyBudgetAmount: '<MONTHLY_BUDGET_AMOUNT>'
-    budgetCurrency: '<BUDGET_CURRENCY>'
   }
   tags: {
     owner: '<OWNER>'
@@ -47,14 +45,6 @@ param config = {
     displayName: '<SQL_ENTRA_ADMIN_NAME>'
     objectId: '<SQL_ENTRA_ADMIN_OBJECT_ID>'
     principalType: 'User'
-  }
-  auth: {
-    apiAudience: '<API_AUDIENCE>'
-    delegatedScope: '<DELEGATED_SCOPE>'
-    publicClientAppId: '<PUBLIC_CLIENT_APP_ID>'
-    allowedUserObjectIds: [
-      '<ALLOWED_USER_OBJECT_ID>'
-    ]
   }
   apim: {
     skuName: 'Developer'

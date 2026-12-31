@@ -12,8 +12,9 @@
 | Runtime tries DDL | Confirm runtime initialization is disabled and the privileged bootstrap completed. Do not restore `db_ddladmin` as a workaround. |
 | Private gateway unavailable | Check managed Gateway API enablement, `Programmed` condition, internal load-balancer annotation, private IP, route references, NSGs, and probe permissions. |
 | APIM rejects AFD | Verify the profile GUID, not its resource ID, is compared to `X-Azure-FDID`; inspect policy inheritance and the AFD backend service-tag NSG rule. |
-| AFD origin unhealthy | Check APIM HTTPS host/SNI, the dedicated probe route, FDID enforcement, and provisioning completion. Probe authentication exceptions must not apply to business operations. |
-| API returns 401/403 | Use a delegated token for the configured audience/scope/tenant, not an ARM access token or PAT. |
+| AFD origin unhealthy | Check APIM HTTPS host/SNI, the dedicated probe route, FDID enforcement, and provisioning completion. Only the exact health-probe operation bypasses rate limiting. |
+| API returns 401/403 | Caller authentication is deferred. Check AFD WAF, NSG/FDID restrictions, the requested hostname/route, and whether an older APIM policy is still deployed. Do not remove origin restrictions. |
+| API returns 429 | Anonymous business requests share a per-API limit (default 60/minute), including all callers and smoke/traffic runs. Wait for renewal and lower traffic volume; probes have a separate exemption. |
 | Missing telemetry | Check workspace/App Insights configuration, outbound HTTPS, role names, sampling, ingestion latency, and that requests actually hit the service. |
 | SRE Agent cannot deploy | Verify resource provider, supported region/API, required service fields, identity/RBAC permissions and current service availability. Do not add workload privileges or connectors to make provisioning succeed. |
 

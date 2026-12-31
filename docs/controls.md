@@ -12,6 +12,7 @@ No live compliance service is queried by the deployment tooling.
 | Application encryption | HTTPS to AFD and APIM; private HTTP from APIM through the gateway and between APIs | Accepted lab design, not proof of an encryption-control exception; HTTPS follow-up in TASKS |
 | Developer access | Public AKS control plane and SQL/ACR access limited to one public IPv4 `/32` | Confirm organizational policy permits selected public access |
 | Public origin | APIM Developer external VNet mode, AFD service-tag NSG and exact FDID check | Test both direct-origin spoofing and a different AFD profile |
+| API caller authentication | Temporarily disabled by explicit lab decision; public AFD permits anonymous stock reads and writes, with a shared per-API rate limit | Disposable lab data only; restore caller authentication per TASKS before non-lab use or sensitive data. Origin restrictions are not user access control |
 | Runtime identity | Entra workload identity per API, separate SQL databases, no passwords | Test cross-database denial and identity token renewal |
 | Schema initialization | Explicit privileged bootstrap; runtime data access only | Confirm service principals have no DDL rights |
 | Workload isolation | Non-root pods, resource limits, read-only root, seccomp, dropped capabilities, network policies | Inspect admission, actual routing, and outbound dependencies |

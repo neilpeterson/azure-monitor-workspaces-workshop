@@ -13,10 +13,6 @@ module apim '../apim/main.bicep' = {
     publisherEmail: config.apim.publisherEmail
     publisherName: config.apim.publisherName
     frontDoorId: dependencies.afd.frontDoorId
-    tenantId: config.deployment.tenantId
-    audience: config.auth.apiAudience
-    delegatedScope: config.auth.delegatedScope
-    allowedUserObjectIds: config.auth.allowedUserObjectIds
     gatewayPrivateIp: config.network.ingressIpAddress
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     applicationInsightsName: dependencies.monitoring.applicationInsightsName

@@ -47,31 +47,26 @@ class EdgePolicies(unittest.TestCase):
         self.assertEqual(probe.find("./inbound/rewrite-uri").attrib["template"], "/readyz")
         self.assertIsNone(probe.find(".//return-response"))
 
-    def test_origin_check_precedes_auth_and_probe_exception_is_exact(self):
+    def test_anonymous_api_keeps_origin_guard_and_probe_rate_limit_exception(self):
         policy = ET.parse(APIM / "global-policy.xml").getroot()
         inbound = policy.find("inbound")
-        origin, auth = inbound.findall("choose")
+        origin, rate_limit = inbound.findall("choose")
         self.assertIs(inbound[0], origin)
         self.assertIn('GetValueOrDefault("X-Azure-FDID", "") != "__FRONT_DOOR_ID__"', origin.find("when").attrib["condition"])
         self.assertEqual(origin.find(".//set-status").attrib["code"], "403")
-        auth_when = auth.find("when")
+        rate_when = rate_limit.find("when")
         self.assertEqual(
-            auth_when.attrib["condition"],
+            rate_when.attrib["condition"],
             '@(context.Api.Id != "edge-health" || context.Operation.Id != "probe")',
         )
-        jwt = auth_when.find("validate-jwt")
-        self.assertEqual(jwt.attrib["require-signed-tokens"], "true")
-        self.assertEqual(jwt.attrib["require-expiration-time"], "true")
-        self.assertEqual(jwt.attrib["header-name"], "Authorization")
-        claims = {claim.attrib["name"]: claim for claim in jwt.findall("./required-claims/claim")}
-        self.assertEqual(set(claims), {"tid", "scp", "oid"})
-        self.assertEqual(claims["scp"].attrib["separator"], " ")
-        self.assertIsNotNone(jwt.find("audiences/audience"))
-        self.assertIsNotNone(jwt.find("issuers/issuer"))
+        self.assertIsNone(policy.find(".//validate-jwt"))
+        self.assertEqual(
+            rate_when.find("rate-limit-by-key").attrib["counter-key"],
+            '@("anonymous:" + context.Api.Id)',
+        )
         strip = inbound.find("set-header[@name='Authorization']")
         self.assertEqual(strip.attrib["exists-action"], "delete")
-        self.assertGreater(list(inbound).index(strip), list(inbound).index(auth))
-        self.assertIsNotNone(auth_when.find("rate-limit-by-key"))
+        self.assertGreater(list(inbound).index(strip), list(inbound).index(rate_limit))
         self.assertEqual(policy.find("./backend/forward-request").attrib["timeout"], "30")
 
 
@@ -108,6 +103,8 @@ class CompiledEdgeContracts(unittest.TestCase):
         self.assertTrue(self.resources("afd", "Microsoft.Cdn/profiles/securityPolicies"))
 
     def test_apim_exposes_only_one_probe_operation_and_redacts_telemetry(self):
+        for api in self.resources("apim", "Microsoft.ApiManagement/service/apis"):
+            self.assertFalse(api["properties"]["subscriptionRequired"])
         operations = self.resources("apim", "Microsoft.ApiManagement/service/apis/operations")
         self.assertEqual(len(operations), 1)
         self.assertEqual(operations[0]["properties"]["method"], "GET")

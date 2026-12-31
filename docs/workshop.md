@@ -39,31 +39,23 @@ Do not overwrite an existing lab parameter file with the copy command. Replace a
 relevant placeholders, including an Entra group for AKS administrators and a
 single explicit public developer `/32`. The group, subscription and tenant are
 selected from the resolved configuration, never the Azure CLI's default account.
-The budget fields document your spending limit; they do not create a billing cap.
 
-## Register client authentication
+## Temporary anonymous API access
 
-Use a single-tenant Entra API registration with a delegated scope such as
-`inventory.access`, and a separate public-client registration permitted to request
-that scope. Enable the appropriate public-client/device-code flow, grant consent,
-and restrict access to intended users/groups. Never create a client secret just
-to run a personal-user lab.
+Caller authentication is deferred for this lab. No API app registration,
+subscription key, or bearer token is required by deployment, smoke checks, or
+traffic generation. The tooling does not send caller credentials.
 
-Set the actual token audience in `auth.apiAudience`, the scope **name** in
-`auth.delegatedScope`, and the public client application ID in
-`auth.publicClientAppId`. For a v2 token the audience is normally the API's client
-ID; verify your token contract rather than assuming an Application ID URI is the
-audience. Configure the API to issue v2 access tokens when using the v2 issuer.
-APIM checks issuer, tenant, audience, expiration, and scope.
+Anyone who can reach the public Front Door endpoint can read stock and submit
+adjustments. Use disposable lab data only. The AFD-only NSG and exact FDID check
+still protect direct APIM access, but do not authenticate callers through AFD.
+Business operations share an approximate per-API limit of 60 requests per minute;
+the exact health-probe operation is excluded so traffic cannot consume its quota.
+Other callers can consume this shared quota; rate limiting is not access control.
 
-Obtain a delegated access token for that API using your approved interactive
-OAuth client. Supply it through `LAB_BEARER_TOKEN` using a secure prompt or your
-approved credential tooling, never a
-parameter file, Make command-line variable, shell command history, or Git.
-An ARM token or a GitHub/Azure DevOps PAT is not an API access token.
-The explicit `auth.allowedUserObjectIds` list restricts accepted users. Full
-deployment requires a token for its smoke check; if the token expires during a
-long APIM deployment, acquire a new one and rerun `make smoke`.
+Azure deployment, AKS administration, SQL, workload identities, monitoring, and
+SRE Agent access still use Entra. Restoring API caller authentication is an
+explicit follow-up in `TASKS.md` before any non-lab use or sensitive data.
 
 ## Deploy or resume
 
@@ -116,7 +108,7 @@ commits; rebuild from a new commit when source changes.
 
 ## Acceptance checks
 
-Use `make smoke` with a valid short-lived delegated token after deployment.
+Use `make smoke` without a token after deployment.
 Confirm stock reads, stock adjustments, and SQL-backed readiness work. Verify the
 gateway has a private address only and Catalog has no public entry point.
 
@@ -124,7 +116,8 @@ Run negative checks from an appropriate test host:
 
 - Direct APIM access with a forged matching FDID must be rejected by network rules.
 - Requests through another AFD profile must fail the exact FDID check.
-- Missing/expired/wrong-audience tokens must be rejected for business operations.
+- Token-free stock reads/adjustments must succeed through the intended AFD endpoint;
+  caller rejection checks are deferred until authentication is restored.
 - Off-allowlist developer access and cross-database workload access must fail.
 - Each service emits its own request/dependency telemetry without bearer tokens
   or full request bodies.

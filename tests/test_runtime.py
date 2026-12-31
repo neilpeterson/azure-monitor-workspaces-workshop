@@ -2,6 +2,7 @@ import copy
 import json
 from pathlib import Path
 import sys
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -121,22 +122,22 @@ def test_fault_uses_only_named_deployment_and_bounded_rollout(monkeypatch):
 
 def test_smoke_restores_stock_and_uses_no_unpublished_probes(monkeypatch):
     calls = []
-    def fake_request(url, path, token, payload=None):
+    def fake_request(url, path, payload=None):
         calls.append((path, payload))
         if payload:
             return 201, {"delta": payload["delta"], "on_hand_after": 121 if payload["delta"] == 1 else 120}
         return 200, {}
     monkeypatch.setattr(runtime, "request", fake_request)
-    assert runtime.smoke("https://example.test/api", "secret")["stockRestored"]
+    assert runtime.smoke("https://example.test/api")["stockRestored"]
     assert [p["delta"] for _, p in calls if p] == [1, -1]
     assert not any(path in {"/healthz", "/readyz"} for path, _ in calls)
 
 
 def test_bounded_traffic_exercises_catalog_and_compensates_stock(monkeypatch):
     calls = []
-    monkeypatch.setattr(runtime, "request", lambda url, path, token, payload=None:
+    monkeypatch.setattr(runtime, "request", lambda url, path, payload=None:
                         (calls.append((path, payload)) or (201 if payload else 200, {})))
-    result = runtime.traffic("https://example.test", "", 2, 0)
+    result = runtime.traffic("https://example.test", 2, 0)
     assert result["statuses"] == {"200": 2, "adjustment:201": 4}
     assert len(calls) == 6
     assert sum(body["delta"] for _, body in calls if body) == 0
@@ -146,7 +147,20 @@ def test_traffic_stops_if_compensation_fails(monkeypatch):
     statuses = iter([200, 201, 503])
     monkeypatch.setattr(runtime, "request", lambda *a, **k: (next(statuses), {}))
     with pytest.raises(RuntimeError, match="compensating"):
-        runtime.traffic("https://example.test", "", 10, 0)
+        runtime.traffic("https://example.test", 10, 0)
+
+
+def test_requests_do_not_send_credentials_even_if_old_token_is_set(monkeypatch):
+    monkeypatch.setenv("LAB_BEARER_TOKEN", "unused-test-token")
+    opener = MagicMock()
+    response = opener.open.return_value.__enter__.return_value
+    response.status = 200
+    response.read.return_value = '{"on_hand": 120}'
+    monkeypatch.setattr(runtime.urllib.request, "build_opener", lambda *handlers: opener)
+    assert runtime.request("https://example.test", "/stock/SKU-1001") == (200, {"on_hand": 120})
+    request = opener.open.call_args.args[0]
+    assert not request.has_header("Authorization")
+    assert not request.has_header("Ocp-apim-subscription-key")
 
 
 def test_context_must_match_isolated_cluster_state(tmp_path, monkeypatch):

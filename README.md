@@ -10,7 +10,7 @@ tracked in `TASKS.md`.
 
 ```mermaid
 flowchart TB
-    Client["Client / Entra user token"] -->|HTTPS| AFD["Azure Front Door + WAF"]
+    Client["Anonymous client / lab only"] -->|HTTPS| AFD["Azure Front Door + WAF"]
 
     subgraph VNet["VNet-connected application tier"]
         APIM["APIM Developer / external VNet mode"]
@@ -48,10 +48,15 @@ by VNet isolation. SQL connections remain encrypted with Entra workload identity
 Developer administration/bootstrap uses narrow public-IP exceptions for the AKS
 API server, SQL, and ACR; the application gateway remains private.
 
+**Temporary lab exception:** caller authentication is disabled. Anyone who can
+reach the Front Door endpoint can read stock and submit adjustments without a
+token or API key. NSG/FDID restrictions protect the origin, not caller identity.
+Use disposable lab data only; restoring authentication is tracked in `TASKS.md`.
+
 ## Deploy the lab
 
 Start with the [staging walkthrough](docs/workshop.md), including prerequisites,
-Entra API registration, cost review, and the
+cost review, and the
 [source-level control review](docs/controls.md). Use a new isolated resource group;
 the existing reference resources are not deployment targets.
 
