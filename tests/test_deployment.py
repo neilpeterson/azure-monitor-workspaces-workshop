@@ -1,0 +1,129 @@
+import importlib.util
+from pathlib import Path
+import tempfile
+import subprocess
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("lab", ROOT / "scripts/lab.py")
+lab = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lab)
+
+
+def configuration():
+    return {
+        "deployment": {
+            "subscriptionId": "11111111-1111-1111-1111-111111111111",
+            "tenantId": "22222222-2222-2222-2222-222222222222",
+            "location": "eastus2", "resourceGroupName": "rg-test-workshop",
+            "namePrefix": "lab-test", "environmentName": "test",
+        },
+        "tags": {"owner": "test"},
+        "developerAccess": {"publicIpv4Cidr": "8.8.8.8/32", "principalObjectId": "33333333-3333-3333-3333-333333333333"},
+        "network": {
+            "vnetAddressPrefix": "10.42.0.0/16", "aksSubnetPrefix": "10.42.0.0/22",
+            "apimSubnetPrefix": "10.42.4.0/24", "privateEndpointSubnetPrefix": "10.42.5.0/24",
+            "ingressIpAddress": "10.42.0.20", "serviceCidr": "10.43.0.0/16",
+            "podCidr": "10.44.0.0/16",
+        },
+        "aks": {"adminGroupObjectIds": ["33333333-3333-3333-3333-333333333333"], "kubernetesVersion": "1.34"},
+        "sqlAdmin": {"displayName": "admin", "objectId": "33333333-3333-3333-3333-333333333333", "principalType": "User"},
+        "auth": {"apiAudience": "<NOT_CONFIGURED>", "delegatedScope": "<NOT_CONFIGURED>", "allowedUserObjectIds": ["33333333-3333-3333-3333-333333333333"]},
+        "healthModel": {"location": "eastus2"},
+        "apim": {"publisherName": "Lab", "publisherEmail": "lab@example.com", "backendTransport": "http"},
+        "sreAgent": {"name": "lab-sre", "location": "eastus2", "operatorObjectId": "33333333-3333-3333-3333-333333333333"},
+    }
+
+
+class DeploymentTests(unittest.TestCase):
+    def test_independent_component_does_not_require_unrelated_auth(self):
+        lab.validate_config(configuration(), "sql")
+        with self.assertRaisesRegex(lab.LabError, "auth.apiAudience"):
+            lab.validate_config(configuration(), "apim")
+
+    def test_placeholders_fail_before_subscription_access(self):
+        config = configuration()
+        config["deployment"]["subscriptionId"] = "<SUBSCRIPTION>"
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=config), patch.object(lab, "check_account") as account:
+            self.assertEqual(lab.main(["deploy", "--component", "network"]), 1)
+            account.assert_not_called()
+
+    def test_only_single_public_developer_ip_allowed(self):
+        for value in ("0.0.0.0/0", "8.8.8.0/24", "10.0.0.1/32", "not-a-cidr"):
+            config = configuration()
+            config["developerAccess"]["publicIpv4Cidr"] = value
+            with self.subTest(value=value), self.assertRaises(lab.LabError):
+                lab.validate_config(config, "network")
+
+    def test_existing_shared_groups_are_protected(self):
+        config = configuration()
+        for name in lab.PROTECTED_GROUPS:
+            config["deployment"]["resourceGroupName"] = name
+            with self.assertRaisesRegex(lab.LabError, "shared reference"):
+                lab.validate_config(config, "context")
+
+    def test_unowned_group_cannot_be_modified(self):
+        with patch.object(lab, "az_json", side_effect=[True, {"tags": {}}]):
+            with self.assertRaisesRegex(lab.LabError, "not owned"):
+                lab.check_group(configuration(), create=True)
+
+    def test_wrong_tenant_is_rejected(self):
+        with patch.object(lab, "az_json", return_value={"tenantId": "other", "state": "Enabled"}):
+            with self.assertRaisesRegex(lab.LabError, "different tenant"):
+                lab.check_account(configuration())
+
+    def test_cleanup_requires_exact_confirmation_before_azure_calls(self):
+        with patch.object(lab, "az") as az, patch.object(lab, "check_group") as group:
+            with self.assertRaises(lab.LabError):
+                lab.destroy(configuration(), "wrong")
+            az.assert_not_called()
+            group.assert_not_called()
+
+    def test_failed_dependency_not_reused(self):
+        with patch.object(lab, "az_json", return_value={"properties": {"provisioningState": "Failed", "outputs": {}}}):
+            with self.assertRaisesRegex(lab.LabError, "not Succeeded"):
+                lab.outputs(configuration(), "network")
+
+    def test_deploy_sql_only_dispatches_sql(self):
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "check_account"), patch.object(lab, "check_group"), patch.object(lab, "deploy_component") as deploy:
+            self.assertEqual(lab.main(["deploy", "--component", "sql"]), 0)
+            self.assertEqual(deploy.call_count, 1)
+            self.assertEqual(deploy.call_args.args[2], "sql")
+
+    def test_health_model_requires_explicit_opt_in(self):
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "check_account") as account:
+            self.assertEqual(lab.main(["deploy", "--component", "health-model"]), 1)
+            account.assert_not_called()
+
+    def test_supported_bicep_version(self):
+        lab.require_version("Bicep CLI version 0.49.2 (hash)", (0, 44, 1), "Bicep")
+        with self.assertRaises(lab.LabError):
+            lab.require_version("Bicep CLI version 0.43.0", (0, 44, 1), "Bicep")
+
+    def test_private_generated_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            lab.write_private(path, "{}")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_overlapping_subnets_are_rejected(self):
+        config = configuration()
+        config["network"]["apimSubnetPrefix"] = "10.42.0.0/24"
+        with self.assertRaisesRegex(lab.LabError, "disjoint"):
+            lab.validate_config(config, "network")
+
+    def test_make_component_shorthand_does_not_deploy_everything(self):
+        result = subprocess.run(["make", "-n", "deploy", "sql"], cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--component "sql"', result.stdout)
+        self.assertNotIn('--component "all"', result.stdout)
+
+    def test_make_rejects_ambiguous_goals(self):
+        for goals in (["deploy", "sql", "aks"], ["deploy", "destroy"], ["sql"], ["deploy-sql", "destroy"]):
+            result = subprocess.run(["make", "-n", *goals], cwd=ROOT, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0, goals)
+
+
+if __name__ == "__main__":
+    unittest.main()

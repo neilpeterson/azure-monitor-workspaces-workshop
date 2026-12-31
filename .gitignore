@@ -225,3 +225,6 @@ __marimo__/
 # Local workshop configuration and generated deployment parameters
 msft-lab.bicepparam
 infra/parameters/.generated/
+.lab/
+*.db
+*.db-journal

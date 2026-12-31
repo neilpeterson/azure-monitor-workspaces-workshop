@@ -1,6 +1,6 @@
 using none
 
-// Planning scaffold. Deployment preflight must reject unresolved placeholders.
+// Copy environment-specific overrides into msft-lab.bicepparam. Never add tokens.
 param config = {
   deployment: {
     subscriptionId: '<SUBSCRIPTION_ID>'
@@ -19,6 +19,29 @@ param config = {
   }
   developerAccess: {
     publicIpv4Cidr: '<DEVELOPER_PUBLIC_IPV4>/32'
+    principalObjectId: '<DEVELOPER_ENTRA_OBJECT_ID>'
+  }
+  network: {
+    vnetAddressPrefix: '10.42.0.0/16'
+    aksSubnetPrefix: '10.42.0.0/22'
+    apimSubnetPrefix: '10.42.4.0/24'
+    privateEndpointSubnetPrefix: '10.42.5.0/24'
+    ingressIpAddress: '10.42.0.20'
+    sqlPrivateEndpointIpAddress: '10.42.5.10'
+    serviceCidr: '10.43.0.0/16'
+    dnsServiceIp: '10.43.0.10'
+    podCidr: '10.44.0.0/16'
+  }
+  aks: {
+    kubernetesVersion: '<SUPPORTED_AKS_VERSION>'
+    adminGroupObjectIds: [
+      '<AKS_ADMIN_ENTRA_GROUP_OBJECT_ID>'
+    ]
+    nodeVmSize: 'Standard_D4s_v5'
+    nodeCount: 2
+  }
+  monitoring: {
+    retentionInDays: 30
   }
   sqlAdmin: {
     displayName: '<SQL_ENTRA_ADMIN_NAME>'
@@ -29,6 +52,9 @@ param config = {
     apiAudience: '<API_AUDIENCE>'
     delegatedScope: '<DELEGATED_SCOPE>'
     publicClientAppId: '<PUBLIC_CLIENT_APP_ID>'
+    allowedUserObjectIds: [
+      '<ALLOWED_USER_OBJECT_ID>'
+    ]
   }
   apim: {
     skuName: 'Developer'
@@ -41,5 +67,8 @@ param config = {
     location: '<SRE_AGENT_REGION>'
     modelProvider: '<SRE_AGENT_MODEL_PROVIDER>'
     operatorObjectId: '<SRE_AGENT_OPERATOR_OBJECT_ID>'
+  }
+  healthModel: {
+    location: '<HEALTH_MODEL_REGION>'
   }
 }

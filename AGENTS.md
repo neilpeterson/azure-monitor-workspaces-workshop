@@ -10,7 +10,18 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
 
 - Run the two AKS tiers in separate pods, with a distinct container image for each tier.
 - The API tier calls the backend tier; the backend tier calls the managed datastore.
-- The API operation and datastore are open decisions. Redis and SQL are candidates.
+- Inventory reads use its own Azure SQL database. Stock adjustments also call
+  Catalog, which uses a separate Azure SQL database. Preserve partial failures.
+- The approved architecture and outstanding validation are tracked in `TASKS.md`.
+- Use APIM Developer with external VNet injection. AFD reaches APIM over HTTPS;
+  enforce both the `AzureFrontDoor.Backend` NSG restriction and global FDID policy.
+- The internal AKS application-routing Gateway API uses HTTP for this lab.
+  HTTPS is explicitly deferred. SQL connections remain encrypted.
+- Deploy only a new isolated environment, never the reference resources below.
+- Use inherited Bicep parameters; keep `msft-lab.bicepparam` and `.lab/` ignored.
+- Work on feature branches and merge into `staging` for user testing, not `main`.
+- Do not claim SFI certification from static checks or mark live checks complete
+  without deploying and observing their results.
 
 ## Existing Azure resources
 
@@ -18,4 +29,4 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
 | --- | --- |
 | Azure Front Door | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-sc-api-gateway-msft-lab/providers/Microsoft.Cdn/profiles/afd-api-gateway-msft-lab` |
 | Azure API Management | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-sc-api-gateway-msft-lab/providers/Microsoft.ApiManagement/service/apim-api-gateway-msft-lab` |
-| Azure Kubernetes Service | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-prometheus-lab-001-msft/providers/Microsoft.ContainerService/managedClusters/aks-prometheus-lab-001-msft` |Create tLe
+| Azure Kubernetes Service | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-prometheus-lab-001-msft/providers/Microsoft.ContainerService/managedClusters/aks-prometheus-lab-001-msft` |
