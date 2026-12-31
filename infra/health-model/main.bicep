@@ -13,8 +13,8 @@ param sqlServerName string
 param inventoryDatabaseName string
 param catalogDatabaseName string
 param kubernetesNamespace string = 'inventory'
-param inventoryServiceName string = 'inventory'
-param catalogServiceName string = 'catalog'
+param inventoryServiceName string = 'inventory-api'
+param catalogServiceName string = 'catalog-api'
 param inventoryRoleName string = 'inventory-api'
 param catalogRoleName string = 'catalog-api'
 param tags object = {}
