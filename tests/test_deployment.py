@@ -192,6 +192,22 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.LabError, "Commit source"):
                 lab.build_images(configuration(), {})
 
+    def test_isolated_kubeconfig_preserves_expected_cluster_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            kubeconfig = Path(temporary) / "kubeconfig"
+
+            def get_credentials(*args):
+                kubeconfig.write_text("test credentials")
+                self.assertEqual(args[args.index("--context") + 1], "aks-test")
+                self.assertEqual(Path(args[args.index("--file") + 1]), kubeconfig)
+                return ""
+
+            with patch.object(lab, "require_tools"), patch.object(lab, "lab_directory", return_value=Path(temporary)), patch.object(lab, "az", side_effect=get_credentials), patch.object(lab, "run"):
+                env = lab.cluster_environment(configuration(), {"clusterName": "aks-test"})
+            self.assertEqual(env["KUBE_CONTEXT"], "aks-test")
+            self.assertEqual(env["KUBECONFIG"], str(kubeconfig))
+            self.assertEqual(kubeconfig.stat().st_mode & 0o777, 0o600)
+
     def test_acr_provisioning_idles_the_new_pool(self):
         compiled = json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
         registry = {"registryName": "testregistry", "buildAgentPoolName": "build"}

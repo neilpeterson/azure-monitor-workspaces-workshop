@@ -1,18 +1,30 @@
 # Build from the services/ directory so the shared package is in the build context:
 #   docker build --platform linux/amd64 -f inventory/Dockerfile -t inventory-api .
-FROM python:3.12-slim-bookworm
-
-ARG DEBIAN_FRONTEND=noninteractive
+FROM python:3.12-alpine3.25
 
 # Microsoft ODBC Driver 18 for SQL Server, required by pyodbc to reach Azure SQL.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
-    && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg \
-    && curl -fsSL https://packages.microsoft.com/config/debian/12/prod.list -o /etc/apt/sources.list.d/mssql-release.list \
-    && apt-get update \
-    && ACCEPT_EULA=Y apt-get install -y --no-install-recommends msodbcsql18 \
-    && apt-get purge -y --auto-remove curl gnupg \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates libstdc++ krb5-libs unixodbc \
+    && apk add --no-cache --virtual .driver-download curl gnupg \
+    && case "$(uname -m)" in \
+         x86_64) architecture=amd64 ;; \
+         aarch64) architecture=arm64 ;; \
+         *) exit 1 ;; \
+       esac \
+    && package="msodbcsql18_18.7.2.1-1_${architecture}" \
+    && url="https://download.microsoft.com/download/5b705670-6f53-4df8-a084-d6c6098d95d7" \
+    && curl -fsSL "${url}/${package}.apk" -o /tmp/driver.apk \
+    && curl -fsSL "${url}/${package}.sig" -o /tmp/driver.sig \
+    && curl -fsSL https://packages.microsoft.com/keys/microsoft.asc -o /tmp/microsoft.asc \
+    && GNUPGHOME=/tmp/odbc-gnupg \
+    && export GNUPGHOME \
+    && mkdir -m 700 "$GNUPGHOME" \
+    && gpg --batch --import /tmp/microsoft.asc \
+    && gpg --batch --verify /tmp/driver.sig /tmp/driver.apk \
+    && ACCEPT_EULA=Y apk add --no-cache --allow-untrusted /tmp/driver.apk \
+    && apk del .driver-download \
+    && rm -f /tmp/driver.apk /tmp/driver.sig /tmp/microsoft.asc \
+    && rm -rf /tmp/odbc-gnupg
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -23,7 +35,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 COPY inventory/requirements.txt .
-RUN pip install -r requirements.txt
+RUN apk add --no-cache --virtual .python-build build-base unixodbc-dev \
+    && pip install -r requirements.txt \
+    && apk del .python-build
 
 COPY shared ./shared
 COPY inventory/app ./app

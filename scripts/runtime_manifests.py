@@ -151,7 +151,10 @@ def render(config, state):
         f"service.beta.kubernetes.io/port_80_health-probe_{key}": None
         for key in ("port", "protocol", "request-path")}},
         "spec": {"loadBalancerSourceRanges": [apim], "externalTrafficPolicy": "Local"}}
-    items.append(object_("ConfigMap", "gateway-options", data={"service": json.dumps(service_options)}))
+    deployment_options = {"spec": {"template": {"spec": {
+        "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}}}}}}
+    items.append(object_("ConfigMap", "gateway-options", data={
+        "service": json.dumps(service_options), "deployment": json.dumps(deployment_options)}))
     items.append(object_("Gateway", GATEWAY, "gateway.networking.k8s.io/v1", spec={
         "gatewayClassName": "approuting-istio",
         "infrastructure": {

@@ -98,6 +98,12 @@ references are saved only after both scans pass. Reused images are rescanned
 against the current vulnerability database. Fix findings in a new source commit
 rather than bypassing the gate.
 
+Both services use Python 3.12 on Alpine 3.25, update OS packages during the build,
+and install Microsoft's signature-verified ODBC Driver 18 package. Temporary
+download tools and native Python build dependencies are removed from the runtime
+image. The HIGH/CRITICAL gate applies to the complete resulting image, not just
+the base image.
+
 ACR requires one instance when provisioning the build pool; `deploy-acr` then
 scales it to zero. Image builds scale it to one only for new builds and return it
 to zero on success or handled failure. Do not run builds concurrently. After an

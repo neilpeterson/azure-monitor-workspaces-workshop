@@ -71,6 +71,15 @@ def test_gateway_is_private_apim_only_http_and_local_probes(inputs):
     assert route["spec"]["rules"][0]["backendRefs"] == [{"name": "inventory-api", "port": 8080}]
 
 
+def test_managed_gateway_satisfies_namespace_seccomp_requirement(inputs):
+    items = render(*inputs)["items"]
+    namespace = next(o for o in items if o["kind"] == "Namespace")
+    assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
+    options = next(o for o in items if o["metadata"]["name"] == "gateway-options")["data"]
+    pod = json.loads(options["deployment"])["spec"]["template"]["spec"]
+    assert pod["securityContext"]["seccompProfile"]["type"] == "RuntimeDefault"
+
+
 @pytest.mark.parametrize("change", ["namespace", "image", "public-ip", "source-range", "placeholder"])
 def test_render_rejects_unsafe_or_unresolved_inputs(inputs, change):
     config, state = copy.deepcopy(inputs)
