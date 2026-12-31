@@ -22,6 +22,9 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
 - Work on feature branches and merge into `staging` for user testing, not `main`.
 - Do not claim SFI certification from static checks or mark live checks complete
   without deploying and observing their results.
+- When deployment resources or commands change, update the README quickstart and
+  `docs/resources.md` in the same change. Include AKS-managed resources and nested
+  configuration; refresh the inventory's verification date only after live checks.
 
 ## Existing Azure resources
 
