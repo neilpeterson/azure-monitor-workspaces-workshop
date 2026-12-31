@@ -48,6 +48,9 @@ selected from the resolved configuration, never the Azure CLI's default account.
 If an HTTPS proxy gives ACR a different source IP, set the optional
 `developerAccess.registryPublicIpv4Cidr` to the public `/32` observed in ACR's
 firewall response. This replaces only ACR's developer rule, not SQL/AKS access.
+The optional `developerAccess.sqlPublicIpv4Cidr` similarly sets SQL's single
+developer rule when its observed egress differs. These require stable, verified
+addresses; do not expand to arbitrary proxy ranges.
 
 ## Temporary anonymous API access
 

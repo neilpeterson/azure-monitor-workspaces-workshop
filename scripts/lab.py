@@ -149,8 +149,9 @@ def validate_config(config, component="all"):
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,20}", deployment["namePrefix"]):
         raise LabError("namePrefix must be 3-21 lowercase letters/digits/hyphens, starting with a letter")
     cidr_fields = [field for field in fields if field == "developerAccess.publicIpv4Cidr"]
-    if "acr" in selected and config["developerAccess"].get("registryPublicIpv4Cidr") is not None:
-        cidr_fields.append("developerAccess.registryPublicIpv4Cidr")
+    for component, field in (("acr", "registryPublicIpv4Cidr"), ("sql", "sqlPublicIpv4Cidr")):
+        if component in selected and config["developerAccess"].get(field) is not None:
+            cidr_fields.append(f"developerAccess.{field}")
     for field in cidr_fields:
         try:
             cidr = ipaddress.ip_network(value_at(config, field), strict=True)
