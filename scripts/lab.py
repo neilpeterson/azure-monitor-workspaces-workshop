@@ -1,0 +1,454 @@
+#!/usr/bin/env python3
+"""Explicit, isolated workshop deployment. Never selects the CLI default subscription."""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPONENTS = ("monitoring", "network", "acr", "aks", "sql", "afd", "apim", "sre-agent")
+DEPENDENCIES = {
+    "monitoring": (),
+    "network": ("monitoring",),
+    "acr": ("network", "monitoring"),
+    "aks": ("network", "acr", "monitoring"),
+    "sql": ("network", "aks", "monitoring"),
+    "afd": ("monitoring",),
+    "apim": ("network", "afd", "monitoring"),
+    "sre-agent": (),
+    "health-model": ("monitoring", "aks", "sql", "afd", "apim"),
+}
+OWNER_TAG = "aks-health-model-lab"
+PROTECTED_GROUPS = {"rg-sc-api-gateway-msft-lab", "rg-prometheus-lab-001-msft"}
+
+
+class LabError(Exception):
+    pass
+
+
+def run(args, *, timeout=7200, env=None):
+    try:
+        result = subprocess.run(
+            [str(a) for a in args], cwd=ROOT, text=True, capture_output=True,
+            check=False, timeout=timeout, env=env,
+        )
+    except FileNotFoundError as exc:
+        raise LabError(f"Missing tool: {args[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise LabError(f"{args[0]} timed out after {timeout}s; inspect deployment before retrying") from exc
+    if result.returncode:
+        raise LabError(f"{args[0]} failed ({result.returncode}): {result.stderr.strip()}")
+    return result.stdout
+
+
+def az(*args):
+    return run(["az", *args, "--only-show-errors"])
+
+
+def az_json(*args):
+    try:
+        return json.loads(az(*args, "--output", "json"))
+    except json.JSONDecodeError as exc:
+        raise LabError("Azure CLI returned invalid JSON") from exc
+
+
+def require_version(value, minimum, label):
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", value)
+    if not match or tuple(map(int, match.groups())) < minimum:
+        raise LabError(f"{label} must be at least {'.'.join(map(str, minimum))}")
+
+
+def bicep_preflight():
+    require_version(az("bicep", "version"), (0, 44, 1), "Bicep")
+    require_version(az_json("version")["azure-cli"], (2, 86, 0), "Azure CLI")
+
+
+def load_config(path):
+    path = Path(path).expanduser().resolve()
+    if not path.is_file() or path.suffix != ".bicepparam":
+        raise LabError(f"Parameter file not found: {path}. Copy the documented lab example first.")
+    compiled = json.loads(az("bicep", "build-params", "--file", path, "--stdout"))
+    document = compiled.get("parametersJson", compiled)
+    if isinstance(document, str):
+        document = json.loads(document)
+    try:
+        return document["parameters"]["config"]["value"]
+    except (KeyError, TypeError) as exc:
+        raise LabError("Parameter file must resolve to a config object") from exc
+
+
+def value_at(config, path):
+    value = config
+    try:
+        for key in path.split("."):
+            value = value[key]
+    except (KeyError, TypeError) as exc:
+        raise LabError(f"Missing configuration: {path}") from exc
+    if value is None or value == "" or (isinstance(value, str) and ("<" in value or ">" in value)):
+        raise LabError(f"Set {path}; unresolved placeholders cannot be deployed")
+    return value
+
+
+def validate_config(config, component="all"):
+    fields = [
+        "deployment.subscriptionId", "deployment.tenantId", "deployment.location",
+        "deployment.resourceGroupName", "deployment.namePrefix",
+        "deployment.environmentName", "tags.owner",
+    ]
+    selected = set(COMPONENTS if component == "all" else (component,))
+    if selected & {"network", "acr", "aks", "sql"}:
+        fields.append("developerAccess.publicIpv4Cidr")
+    if "sql" in selected:
+        fields += ["sqlAdmin.displayName", "sqlAdmin.objectId", "sqlAdmin.principalType"]
+    if "aks" in selected:
+        fields += ["aks.adminGroupObjectIds", "aks.kubernetesVersion"]
+    if "acr" in selected:
+        fields.append("developerAccess.principalObjectId")
+    if "apim" in selected:
+        fields += ["auth.apiAudience", "auth.delegatedScope", "auth.allowedUserObjectIds", "apim.publisherName", "apim.publisherEmail"]
+    if "sre-agent" in selected:
+        fields += ["sreAgent.name", "sreAgent.location", "sreAgent.operatorObjectId", "sreAgent.modelProvider"]
+    if "health-model" in selected:
+        fields.append("healthModel.location")
+    for field in fields:
+        value_at(config, field)
+    deployment = config["deployment"]
+    for name in ("subscriptionId", "tenantId"):
+        try:
+            uuid.UUID(deployment[name])
+        except (ValueError, TypeError) as exc:
+            raise LabError(f"deployment.{name} must be a UUID") from exc
+    if deployment["resourceGroupName"].lower() in PROTECTED_GROUPS:
+        raise LabError("Refusing to target an existing shared reference resource group")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{2,19}", deployment["namePrefix"]):
+        raise LabError("namePrefix must be 3-20 lowercase letters/digits/hyphens, starting with a letter")
+    if "developerAccess.publicIpv4Cidr" in fields:
+        try:
+            cidr = ipaddress.ip_network(config["developerAccess"]["publicIpv4Cidr"], strict=True)
+        except ValueError as exc:
+            raise LabError("Developer access requires a single explicit public IPv4 /32") from exc
+        if cidr.version != 4 or cidr.prefixlen != 32 or not cidr.network_address.is_global:
+            raise LabError("Developer access requires a single explicit public IPv4 /32")
+    if "aks" in selected:
+        groups = config["aks"]["adminGroupObjectIds"]
+        if not isinstance(groups, list) or len(groups) != 1:
+            raise LabError("aks.adminGroupObjectIds must contain exactly one lab administrator Entra group")
+        for group in groups:
+            try:
+                uuid.UUID(group)
+            except (ValueError, TypeError) as exc:
+                raise LabError("AKS admin group IDs must be UUIDs") from exc
+    if "apim" in selected:
+        users = config["auth"]["allowedUserObjectIds"]
+        if not isinstance(users, list) or not users:
+            raise LabError("auth.allowedUserObjectIds must contain permitted Entra user object IDs")
+        for user in users:
+            try:
+                uuid.UUID(user)
+            except (ValueError, TypeError) as exc:
+                raise LabError("Allowed user object IDs must be UUIDs") from exc
+    if "apim" in selected and config["apim"].get("backendTransport") != "http":
+        raise LabError("This lab implements private HTTP; HTTPS remains an explicit follow-up")
+    if "network" in selected:
+        try:
+            network = config["network"]
+            vnet = ipaddress.ip_network(network["vnetAddressPrefix"])
+            subnets = [ipaddress.ip_network(network[key]) for key in
+                       ("aksSubnetPrefix", "apimSubnetPrefix", "privateEndpointSubnetPrefix")]
+            for index, subnet in enumerate(subnets):
+                if not subnet.subnet_of(vnet) or any(subnet.overlaps(other) for other in subnets[index + 1:]):
+                    raise ValueError("subnets must be disjoint and inside the VNet")
+            ingress = ipaddress.ip_address(network["ingressIpAddress"])
+            if ingress not in subnets[0] or int(ingress) - int(subnets[0].network_address) < 4 or ingress == subnets[0].broadcast_address:
+                raise ValueError("ingress must be a usable address in the AKS subnet")
+            service = ipaddress.ip_network(network["serviceCidr"])
+            pods = ipaddress.ip_network(network["podCidr"])
+            if service.overlaps(vnet) or pods.overlaps(vnet) or service.overlaps(pods):
+                raise ValueError("service, pod, and VNet CIDRs must not overlap")
+        except (KeyError, ValueError, TypeError) as exc:
+            raise LabError(f"Invalid network configuration: {exc}") from exc
+    return deployment
+
+
+def check_account(config):
+    deployment = config["deployment"]
+    account = az_json("account", "show", "--subscription", deployment["subscriptionId"])
+    if account["tenantId"].lower() != deployment["tenantId"].lower():
+        raise LabError("Selected subscription belongs to a different tenant")
+    if account.get("state") != "Enabled":
+        raise LabError("Selected subscription is not enabled")
+
+
+def scope(config):
+    deployment = config["deployment"]
+    return ["--subscription", deployment["subscriptionId"], "--resource-group", deployment["resourceGroupName"]]
+
+
+def expected_tags(config):
+    return {**config["tags"], "workshop": OWNER_TAG, "environment": config["deployment"]["environmentName"]}
+
+
+def check_group(config, *, create=False):
+    deployment = config["deployment"]
+    args = ["--subscription", deployment["subscriptionId"], "--name", deployment["resourceGroupName"]]
+    exists = az_json("group", "exists", *args)
+    if not exists:
+        if not create:
+            raise LabError("Workshop resource group does not exist; deploy it first")
+        tags = [f"{key}={value}" for key, value in expected_tags(config).items()]
+        return az_json("group", "create", *args, "--location", deployment["location"], "--tags", *tags)
+    group = az_json("group", "show", *args)
+    tags = group.get("tags") or {}
+    if tags.get("workshop") != OWNER_TAG or tags.get("environment") != deployment["environmentName"]:
+        raise LabError("Resource group is not owned by this workshop/environment; refusing to modify it")
+    return group
+
+
+def deployment_name(component):
+    return f"workshop-{component}"
+
+
+def outputs(config, component):
+    try:
+        result = az_json("deployment", "group", "show", *scope(config), "--name", deployment_name(component))
+    except LabError as exc:
+        raise LabError(f"Missing/unreadable {component} deployment; deploy-{component} first") from exc
+    properties = result.get("properties", {})
+    if properties.get("provisioningState") != "Succeeded":
+        raise LabError(f"{component} deployment is not Succeeded; inspect it before continuing")
+    values = {key: item["value"] for key, item in (properties.get("outputs") or {}).items()}
+    # Wrappers expose a single object so module contracts remain decoupled.
+    return values.get("result", values)
+
+
+def dependencies(config, component):
+    return {name: outputs(config, name) for name in DEPENDENCIES[component]}
+
+
+def write_private(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(text)
+    os.chmod(path, 0o600)
+
+
+def parameter_binding(params, component):
+    folder = ROOT / "infra/parameters/.generated"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / f"{component}.bicepparam"
+    template = ROOT / "infra/deployments" / f"{component}.bicep"
+    if not template.is_file():
+        raise LabError(f"No deployable template for {component}")
+    source = os.path.relpath(Path(params).resolve(), folder)
+    if any(char in source for char in ("'", "\n", "\r", "\\")):
+        raise LabError("Parameter file path contains unsupported Bicep string characters")
+    write_private(target, f"using '../../deployments/{component}.bicep'\nextends '{source}'\n")
+    return target
+
+
+def deploy_component(config, params, component, *, what_if=False):
+    validate_config(config, "all" if component == "main" else component)
+    deps = {} if component == "main" else dependencies(config, component)
+    binding = parameter_binding(params, component)
+    # Type-check the final inherited parameter assignments before any deployment.
+    az("bicep", "build-params", "--file", binding, "--stdout")
+    command = "what-if" if what_if else "create"
+    with tempfile.TemporaryDirectory(prefix="workshop-") as temporary:
+        dep_path = Path(temporary) / "dependencies.json"
+        assignments = {"dependencies": {"value": deps}}
+        if component == "health-model":
+            assignments["enableHealthModel"] = {"value": True}
+        write_private(dep_path, json.dumps(assignments))
+        result = az(
+            "deployment", "group", command, *scope(config), "--name", deployment_name(component),
+            "--parameters", binding, f"@{dep_path}", "--mode", "Incremental",
+        )
+    if what_if:
+        print(result)
+    else:
+        print(f"{component}: deployment completed")
+
+
+def local_check():
+    bicep_preflight()
+    templates = sorted((ROOT / "infra").rglob("*.bicep"))
+    if not templates:
+        raise LabError("No infrastructure templates found")
+    for path in templates:
+        az("bicep", "build", "--file", path, "--stdout")
+    for component in DEPENDENCIES:
+        if (ROOT / "infra/deployments" / f"{component}.bicep").exists():
+            binding = parameter_binding(ROOT / "infra/parameters/base.bicepparam", component)
+            az("bicep", "build-params", "--file", binding, "--stdout")
+    if (ROOT / "infra/deployments/main.bicep").exists():
+        binding = parameter_binding(ROOT / "infra/parameters/base.bicepparam", "main")
+        az("bicep", "build-params", "--file", binding, "--stdout")
+    run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py"], timeout=300)
+    run(["git", "diff", "--check"], timeout=30)
+    print("Bicep templates/parameter bindings and deployment unit tests passed.")
+
+
+def require_tools(*tools):
+    missing = [tool for tool in tools if shutil.which(tool) is None]
+    if missing:
+        raise LabError(f"Install required tools before deployment: {', '.join(missing)}")
+
+
+def runtime_preflight():
+    require_tools("docker", "kubectl", "kubelogin")
+    run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
+
+
+def lab_directory(config):
+    identity = f"{config['deployment']['subscriptionId']}/{config['deployment']['resourceGroupName']}"
+    return ROOT / ".lab" / str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
+
+
+def build_images(config, registry):
+    require_tools("docker")
+    run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
+    if run(["git", "status", "--porcelain", "--untracked-files=normal"]).strip():
+        raise LabError("Commit source changes before building immutable commit-tagged images")
+    commit = run(["git", "rev-parse", "HEAD"]).strip()
+    name = registry["registryName"]
+    server = registry["loginServer"]
+    az("acr", "login", "--name", name, "--subscription", config["deployment"]["subscriptionId"])
+    images = {}
+    for service in ("catalog", "inventory"):
+        repository = f"{service}-api"
+        image = f"{server}/{repository}:{commit}"
+        existing = az_json("acr", "repository", "list", "--name", name,
+                           "--subscription", config["deployment"]["subscriptionId"])
+        tags = []
+        if repository in existing:
+            tags = az_json("acr", "repository", "show-tags", "--name", name,
+                           "--repository", repository, "--subscription", config["deployment"]["subscriptionId"])
+        if commit not in tags:
+            print(f"Building {service} image for linux/amd64")
+            run(["docker", "build", "--platform", "linux/amd64", "--file",
+                 ROOT / f"services/{service}/Dockerfile", "--tag", image, ROOT / "services"])
+            # A bounded retry handles transient upload/RBAC propagation failures.
+            for attempt in range(3):
+                try:
+                    run(["docker", "push", image])
+                    break
+                except LabError:
+                    if attempt == 2:
+                        raise
+                    time.sleep(10 * (attempt + 1))
+        metadata = az_json(
+            "acr", "repository", "show", "--name", name, "--image", f"{repository}:{commit}",
+            "--subscription", config["deployment"]["subscriptionId"],
+        )
+        digest = metadata["digest"]
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise LabError(f"Registry returned an invalid image digest for {service}")
+        az("acr", "repository", "update", "--name", name, "--image", f"{repository}:{commit}",
+           "--write-enabled", "false", "--subscription", config["deployment"]["subscriptionId"])
+        images[service] = f"{server}/{repository}@{digest}"
+    write_private(lab_directory(config) / "images.json", json.dumps(images))
+    print("Published both images; immutable digest references saved locally.")
+    return images
+
+
+def cluster_environment(config, cluster):
+    require_tools("kubectl", "kubelogin")
+    directory = lab_directory(config)
+    directory.mkdir(parents=True, exist_ok=True)
+    kubeconfig = directory / "kubeconfig"
+    context = f"workshop-{config['deployment']['namePrefix']}"
+    az("aks", "get-credentials", *scope(config), "--name", cluster["clusterName"],
+       "--file", kubeconfig, "--context", context, "--overwrite-existing")
+    os.chmod(kubeconfig, 0o600)
+    env = {**os.environ, "KUBECONFIG": str(kubeconfig), "KUBE_CONTEXT": context}
+    run(["kubelogin", "convert-kubeconfig", "-l", "azurecli"], env=env, timeout=60)
+    return env
+
+
+def destroy(config, confirmation):
+    deployment = config["deployment"]
+    if confirmation != deployment["resourceGroupName"]:
+        raise LabError("Destructive cleanup requires CONFIRM=<exact workshop resource group>; SQL data will be lost")
+    check_group(config)
+    az("group", "delete", "--subscription", deployment["subscriptionId"],
+       "--name", deployment["resourceGroupName"], "--yes")
+    print("Workshop resource group deleted. Review retained soft-deleted resources separately.")
+
+
+def parser():
+    result = argparse.ArgumentParser(description=__doc__)
+    result.add_argument("--params", default="infra/parameters/msft-lab.bicepparam")
+    commands = result.add_subparsers(dest="action", required=True)
+    for name in ("check", "plan", "images", "bootstrap", "apps", "smoke", "traffic", "reset"):
+        commands.add_parser(name)
+    for name in ("deploy", "what-if"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--component", choices=["all", *DEPENDENCIES], default="all")
+        sub.add_argument("--enable-health-model", action="store_true")
+    sub = commands.add_parser("destroy")
+    sub.add_argument("--confirm", default="")
+    sub = commands.add_parser("fault")
+    sub.add_argument("--service", choices=("inventory", "catalog"), default="catalog")
+    sub.add_argument("--error-rate", type=float, default=0)
+    sub.add_argument("--latency-ms", type=int, default=0)
+    return result
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    try:
+        if args.action == "plan":
+            print(" -> ".join(COMPONENTS))
+            print("Then: images -> bootstrap -> apps -> smoke")
+            print("Health model: separate opt-in after the running-app milestone. HTTPS: deferred.")
+            return 0
+        if args.action == "check":
+            local_check()
+            return 0
+        bicep_preflight()
+        config = load_config(args.params)
+        component = getattr(args, "component", "context")
+        validate_config(config, component)
+        if component == "health-model" and not args.enable_health_model:
+            raise LabError("Health model is a later milestone; set ENABLE_HEALTH_MODEL=1 explicitly")
+        if args.action == "deploy" and component == "all":
+            runtime_preflight()
+        check_account(config)
+        if args.action == "destroy":
+            destroy(config, args.confirm)
+            return 0
+        check_group(config, create=args.action == "deploy")
+        if args.action in ("deploy", "what-if"):
+            if args.action == "what-if" and component == "all":
+                deploy_component(config, args.params, "main", what_if=True)
+                return 0
+            selected = COMPONENTS if component == "all" else (component,)
+            for name in selected:
+                deploy_component(config, args.params, name, what_if=args.action == "what-if")
+            if args.action == "deploy" and component == "all":
+                runtime_actions(config, ("images", "bootstrap", "apps", "smoke"), args)
+        else:
+            runtime_actions(config, (args.action,), args)
+        return 0
+    except (LabError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+def runtime_actions(config, actions, args):
+    raise LabError("Runtime integration is not installed")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

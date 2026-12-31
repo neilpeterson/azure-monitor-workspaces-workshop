@@ -1,0 +1,49 @@
+# Source-level security review
+
+This is a public-safe implementation checklist, not SFI/S360 certification.
+Authoritative control applicability and complete organizational review remain an
+owner approval gate. Do not copy internal control documents or findings here.
+No live compliance service is queried by the deployment tooling.
+
+## Intentional lab exceptions
+
+| Area | Design | Remaining approval or live evidence |
+| --- | --- | --- |
+| Application encryption | HTTPS to AFD and APIM; private HTTP from APIM through the gateway and between APIs | Accepted lab design, not proof of an encryption-control exception; HTTPS follow-up in TASKS |
+| Developer access | Public AKS control plane and SQL/ACR access limited to one public IPv4 `/32` | Confirm organizational policy permits selected public access |
+| Public origin | APIM Developer external VNet mode, AFD service-tag NSG and exact FDID check | Test both direct-origin spoofing and a different AFD profile |
+| Runtime identity | Entra workload identity per API, separate SQL databases, no passwords | Test cross-database denial and identity token renewal |
+| Schema initialization | Explicit privileged bootstrap; runtime data access only | Confirm service principals have no DDL rights |
+| Workload isolation | Non-root pods, resource limits, read-only root, seccomp, dropped capabilities, network policies | Inspect admission, actual routing, and outbound dependencies |
+| Images | Separate immutable image references and identity-based registry access | Build and scan the final images before testing/deployment |
+| Telemetry | Scoped diagnostics and distinct service names; no request bodies or bearer tokens recorded intentionally | Inspect real emitted telemetry and retention |
+| Agent access | SRE Agent infrastructure only, no workload connectors/remediation rights | Verify actual service defaults, permissions, availability and cost |
+| Resource ownership | New resource group with matching workshop/environment tags | Confirm all deployment targets before running commands |
+
+## Review procedure
+
+1. Obtain the current, authoritative control set and applicability from the
+   organization's service/security owner. Access only through approved internal
+   tools and retain detailed evidence in an authorized internal location.
+2. Map every applicable requirement to the Bicep/manifests, or document why source
+   cannot establish it (tenant policy, deployed posture, operational process).
+3. Resolve conflicts with the lab exceptions before deployment. Do not quietly
+   weaken controls to make the workshop work.
+4. Use `make check`, Bicep what-if, least-privilege review, and the staging test
+   walkthrough as supporting evidence, not substitutes for the control review.
+5. Record live verification separately from implementation. Unexecuted checks
+   remain open.
+
+## Evidence limitations
+
+An initial documentation discovery pass found general and service-specific
+guidance, not a complete authoritative control catalog for this lab's ownership.
+Consequently, the complete SFI/S360 review remains **unverified**. No resource
+posture, organizational compliance score, or live scan has been assessed.
+
+Public references:
+
+- [Front Door origin protection](https://learn.microsoft.com/azure/frontdoor/origin-security)
+- [AKS workload identity](https://learn.microsoft.com/azure/aks/workload-identity-overview)
+- [AKS security concepts](https://learn.microsoft.com/azure/aks/concepts-security)
+- [Azure SQL Entra-only authentication](https://learn.microsoft.com/azure/azure-sql/database/authentication-azure-ad-only-authentication)
