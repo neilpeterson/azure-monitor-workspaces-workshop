@@ -64,6 +64,14 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.LabError, "shared reference"):
                 lab.validate_config(config, "context")
 
+    def test_lab_naming_prefix_is_supported_without_allowing_longer_names(self):
+        config = configuration()
+        config["deployment"]["namePrefix"] = "health-model-msft-lab"
+        lab.validate_config(config, "context")
+        config["deployment"]["namePrefix"] = "x" * 22
+        with self.assertRaisesRegex(lab.LabError, "namePrefix"):
+            lab.validate_config(config, "context")
+
     def test_unowned_group_cannot_be_modified(self):
         with patch.object(lab, "az_json", side_effect=[True, {"tags": {}}]):
             with self.assertRaisesRegex(lab.LabError, "not owned"):

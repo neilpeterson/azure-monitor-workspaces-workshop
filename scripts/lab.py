@@ -146,8 +146,8 @@ def validate_config(config, component="all"):
             raise LabError(f"deployment.{name} must be a UUID") from exc
     if deployment["resourceGroupName"].lower() in PROTECTED_GROUPS:
         raise LabError("Refusing to target an existing shared reference resource group")
-    if not re.fullmatch(r"[a-z][a-z0-9-]{2,19}", deployment["namePrefix"]):
-        raise LabError("namePrefix must be 3-20 lowercase letters/digits/hyphens, starting with a letter")
+    if not re.fullmatch(r"[a-z][a-z0-9-]{2,20}", deployment["namePrefix"]):
+        raise LabError("namePrefix must be 3-21 lowercase letters/digits/hyphens, starting with a letter")
     if "developerAccess.publicIpv4Cidr" in fields:
         try:
             cidr = ipaddress.ip_network(config["developerAccess"]["publicIpv4Cidr"], strict=True)
