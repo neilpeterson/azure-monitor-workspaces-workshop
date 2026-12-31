@@ -1,0 +1,13 @@
+<policies>
+  <inbound>
+    <base />
+    <rewrite-uri template="/readyz" copy-unmatched-params="false" />
+  </inbound>
+  <backend><base /></backend>
+  <outbound>
+    <base />
+    <set-body>@(context.Response.StatusCode == 200 ? "Healthy" : "Unhealthy")</set-body>
+    <set-header name="Content-Type" exists-action="override"><value>text/plain</value></set-header>
+  </outbound>
+  <on-error><base /></on-error>
+</policies>
