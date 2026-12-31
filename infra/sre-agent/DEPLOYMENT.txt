@@ -1,0 +1,73 @@
+SRE Agent resource-only deployment
+==================================
+
+This component uses the verified stable Microsoft.App/agents@2026-07-01 API.
+It provisions a system-assigned identity, an owned user-assigned identity, and
+SRE Agent Administrator for the configured operator only at the agent scope.
+ReadOnly/Low action configuration is defense in depth: neither identity receives
+workload, subscription, Kubernetes, or remediation permissions. No connectors,
+managed resource scopes, Agent ID, incident integrations, or custom logic are
+configured. Deployment is not evidence that the agent can investigate this lab.
+
+Prerequisites and boundaries
+---------------------------
+* Register Microsoft.App and confirm subscription onboarding/region availability
+  in https://sre.azure.com. An empty region picker requires a service registration
+  request. The agent region is independently configured and cannot be changed
+  after creation.
+* Supply an explicit provider API identifier supported by that subscription and
+  region. Official stable schema examples include MicrosoftFoundry and Anthropic.
+  The portal also offers OpenAI Direct in supported regions, but portal display
+  names are not a guarantee of stable-API provider identifiers. Verify before use.
+  modelName='' intentionally omits a model pin and leaves routing to the provider.
+* Review provider data handling before deployment: Azure OpenAI uses Azure;
+  OpenAI Direct uses OpenAI infrastructure; global Anthropic inference is not
+  confined to the agent region. Anthropic EU data-zone selection requires the
+  separate 2026-11-01-preview defaultModel.dataResidency property, NOT this pinned
+  stable API. This module does not claim EU-zone enforcement.
+* Application Insights AppId is the application's GUID, not its resource ID,
+  instrumentation key, or workspace ID. Pass the connection string securely from
+  monitoring outputs, never a checked-in parameter file or a deployment output.
+* logConfiguration is the agent's own infrastructure logging, not permission to
+  query workload telemetry. The documented agent logging schema provides only
+  appId and connectionString; it does not document an ingestion identity selector.
+  Entra-only Application Insights ingestion compatibility MUST be verified before
+  deployment. Do not silently weaken the shared Entra-only application component.
+  If the service requires local-auth ingestion, approve and provision a separate
+  dedicated SRE Application Insights component and record the exception first.
+  This template deliberately does not invent diagnosticSettings categories or
+  claim verified ingestion.
+* The operator needs resource creation and agent-scoped RBAC assignment rights.
+  The assigned Administrator role can later configure the agent; this deployment
+  does not configure those workflows. Its UUID is verified in Microsoft's sample.
+* The browser must reach *.azuresre.ai. The returned agentEndpoint is a public
+  service/UI endpoint, not the private AKS gateway. This module does not configure
+  private ingress or claim that the service is protected by APIM/Front Door.
+* Baseline billing is currently 4 AAUs per agent-hour until deletion, even with
+  no connectors or chat activity (evaluation offers may temporarily waive it).
+  Active flow, Application Insights and workspace usage are charged separately.
+* Cleanup must include the agent, its ${name}-identity UAMI, and its agent-scoped
+  operator role assignment. An externally supplied monitoring component is not
+  owned by this module and must not be deleted implicitly.
+
+Validation
+----------
+Bicep 0.49.2 compilation and offline tests validate declared schema and limited
+resource scope. They do not establish subscription availability, model support,
+provisioning success, endpoint access, or log ingestion. No Azure deployment,
+chat, investigation, or other Azure write was performed during implementation.
+
+Verified official sources (2026-12-31)
+--------------------------------------
+https://learn.microsoft.com/azure/templates/microsoft.app/2026-07-01/agents
+https://learn.microsoft.com/azure/sre-agent/create-and-set-up
+https://learn.microsoft.com/azure/sre-agent/agent-identity
+https://learn.microsoft.com/azure/sre-agent/supported-regions
+https://learn.microsoft.com/azure/sre-agent/model-provider-selection
+https://learn.microsoft.com/azure/sre-agent/pricing-billing
+https://learn.microsoft.com/azure/sre-agent/api-reference
+https://github.com/microsoft/sre-agent/blob/main/labs/starter-lab/infra/modules/sre-agent.bicep
+
+The general API-reference article still describes an older preview API. The
+stable ARM template reference above is authoritative for this module's writable
+properties; the API-reference article documents the read-only agentEndpoint.

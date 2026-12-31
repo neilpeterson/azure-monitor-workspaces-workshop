@@ -1,0 +1,74 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Inventory API", "version": "1.0.0"},
+  "paths": {
+    "/stock": {
+      "get": {
+        "operationId": "list-stock",
+        "parameters": [
+          {"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 100}},
+          {"name": "offset", "in": "query", "schema": {"type": "integer", "minimum": 0, "default": 0}}
+        ],
+        "responses": {"200": {"description": "Stock levels", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/StockLevel"}}}}}}
+      }
+    },
+    "/stock/{sku}": {
+      "parameters": [{"$ref": "#/components/parameters/sku"}],
+      "get": {
+        "operationId": "get-stock",
+        "responses": {
+          "200": {"description": "Stock level", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/StockLevel"}}}},
+          "404": {"description": "No stock record"}
+        }
+      }
+    },
+    "/stock/{sku}/adjustments": {
+      "parameters": [{"$ref": "#/components/parameters/sku"}],
+      "get": {
+        "operationId": "list-adjustments",
+        "parameters": [{"name": "limit", "in": "query", "schema": {"type": "integer", "minimum": 1, "maximum": 500, "default": 50}}],
+        "responses": {"200": {"description": "Recent adjustments", "content": {"application/json": {"schema": {"type": "array", "items": {"$ref": "#/components/schemas/Adjustment"}}}}}}
+      },
+      "post": {
+        "operationId": "adjust-stock",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AdjustmentRequest"}}}},
+        "responses": {
+          "201": {"description": "Adjustment applied", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Adjustment"}}}},
+          "404": {"description": "Unknown SKU"},
+          "409": {"description": "Insufficient stock or discontinued SKU"},
+          "422": {"description": "Invalid adjustment"},
+          "503": {"description": "Catalog unavailable"}
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "sku": {"name": "sku", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[A-Z0-9][A-Z0-9-]{0,63}$"}}
+    },
+    "schemas": {
+      "StockLevel": {
+        "type": "object",
+        "required": ["sku", "on_hand", "updated_at"],
+        "properties": {"sku": {"type": "string"}, "on_hand": {"type": "integer"}, "updated_at": {"type": "string", "format": "date-time"}}
+      },
+      "AdjustmentRequest": {
+        "type": "object",
+        "required": ["delta", "reason"],
+        "properties": {
+          "delta": {"type": "integer", "minimum": -1000000, "maximum": 1000000, "description": "Must be nonzero"},
+          "reason": {"type": "string", "minLength": 1, "maxLength": 200}
+        }
+      },
+      "Adjustment": {
+        "type": "object",
+        "required": ["id", "sku", "delta", "reason", "on_hand_after", "created_at"],
+        "properties": {
+          "id": {"type": "integer"}, "sku": {"type": "string"}, "delta": {"type": "integer"},
+          "reason": {"type": "string"}, "on_hand_after": {"type": "integer"},
+          "created_at": {"type": "string", "format": "date-time"}
+        }
+      }
+    }
+  }
+}

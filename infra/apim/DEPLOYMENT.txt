@@ -1,0 +1,63 @@
+Edge deployment order and controls
+=================================
+
+1. Deploy monitoring and the network's dedicated APIM subnet/NSG.
+2. Deploy infra/afd/main.bicep using the predictable string
+   <apim-name>.azure-api.net, not an output reference to the APIM module.
+3. Deploy infra/apim/main.bicep using AFD's frontDoorId UUID output, not its ARM
+   profileResourceId. This order avoids the APIM/AFD dependency cycle. AFD probes
+   are expected to fail until APIM and the workloads are ready.
+
+The APIM Developer gateway uses external VNet mode and its standard platform
+HTTPS hostname. Network rules MUST restrict gateway TCP 443 to the
+AzureFrontDoor.Backend service tag, reject other gateway sources (including VNet
+sources), and preserve separate required APIM management/probe/dependency rules.
+X-Azure-FDID is not a secret. The policy alone cannot prevent forged direct-origin
+requests. APIM's route to the AKS gateway is private HTTP port 80: the explicitly
+approved lab encryption exception, not end-to-end TLS.
+
+AFD Premium is used for the managed prevention-mode WAF. Requests and origin
+probes use HTTPS; origin certificate-name checks are enabled. Routes expose only
+/stock, /stock/*, and /edge-health. cacheConfiguration is intentionally absent;
+APIM also sends Cache-Control: no-store. There are no custom certificates,
+custom domains, Private Link origins, or application caching policies.
+
+Configure an existing single-tenant API app registration to issue v2 delegated
+access tokens. Supply the token's actual audience, a bare delegated scope name
+(for example access_as_user, not the entire scope URI), and a nonempty list of
+permitted user object IDs. Use interactive Entra delegated tokens, never PATs,
+application-only tokens, client secrets, or tokens in query strings. No app
+registration is created by these ARM modules.
+
+The global APIM policy checks the exact FDID first. Its only JWT bypass requires
+both the specific edge-health API and probe operation identifiers. All other
+operations require a signed, unexpired token with exact tenant/issuer/audience,
+the delegated scp claim, and a permitted oid. Authorization is removed before
+private HTTP forwarding. Per-user rate limiting returns 429; Developer-tier rate
+limits are approximate, not billing-grade quotas.
+
+The one unauthenticated health operation is GET /edge-health. After the same FDID
+check, it rewrites to Inventory /readyz and returns only Healthy/Unhealthy with
+the backend status preserved. It does not expose stock, Catalog, docs, fault
+controls, or management operations. Inventory readiness excludes Catalog by
+design, so Catalog failures do not remove healthy stock-read capacity.
+
+The checked-in OpenAPI 3.0.3 contract represents Inventory v1.0.0, APIM revision 1.
+Keep it aligned with business routes in services/inventory/app/api.py; the offline
+test compares methods/paths without importing FastAPI or database dependencies.
+All API policy sections inherit the global policy. There are no operation-level
+overrides. Do not remove base elements when adding policies.
+
+Both resources export diagnostics to the supplied workspace. APIM additionally
+uses its managed identity and an agent-owned, component-scoped Monitoring Metrics
+Publisher assignment for Entra-only Application Insights ingestion and W3C
+request/dependency correlation. No request/response bodies or Authorization
+headers are selected for APIM logging. Connection strings are secure inputs,
+never outputs. AFD access/WAF logs include URLs: callers must never put tokens,
+passwords, or other secrets in paths/query strings.
+
+Offline tests and compilation do not prove live NSG isolation, token rejection,
+origin health, WAF compatibility, or telemetry ingestion. After authorized
+deployment, test matching/mismatched/missing FDID, direct-origin calls with a
+forged FDID, unauthenticated/expired/wrong-audience/wrong-user/app-only tokens,
+stock reads and writes, /docs rejection, and readiness failures independently.
