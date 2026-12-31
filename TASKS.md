@@ -1,0 +1,626 @@
+# Azure Monitor health-model workshop: project plan
+
+## Status and review boundary
+
+**Planning and placeholder configuration only. Application/infrastructure
+implementation and Azure deployment wait for approval of this plan.**
+
+This plan is based on `my-spec.md`, `AGENTS.md`, the existing README, application
+code, Dockerfiles, and SQL deployment files. "Health Modules" in the specification
+is interpreted as **Azure Monitor health models**. The requested `infa` directory
+is interpreted as the existing `infra/` directory.
+
+Repository setup was performed before creating this file:
+
+- Initialized Git and configured `upstream` as
+  `https://github.com/neilpeterson/azure-monitor-workspaces-workshop.git`.
+- Based `plan/workshop-tasks` on `upstream/main`, which contained only `.gitignore`.
+- Preserved the existing local application and infrastructure files, and brought
+  in the upstream `.gitignore`. No commit, push, or Azure change was made.
+
+Unchecked items below are future work, not claims of completed validation.
+
+The review update records D2-D8 below, adds a shared placeholder parameter file
+and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.
+No resources, credentials, real environment values, commits, or pushes are added.
+
+Subsequent decisions accept private HTTP for D10, defer HTTPS to a follow-up,
+require a simple complete README architecture diagram, and add Azure SRE Agent
+resource deployment only (no agent logic or workload integrations).
+
+## Existing baseline
+
+| Area | What exists | What remains |
+| --- | --- | --- |
+| Application | Python/FastAPI Inventory and Catalog APIs; separate Dockerfiles; shared SQL and telemetry helpers; service tests | Deployment integration and focused changes required by security or telemetry requirements |
+| Data | One Azure SQL server, two databases, separate workload identities and federated credentials | Private networking, bootstrap execution path, least-privilege runtime permissions |
+| Health behavior | `/healthz`, database-aware `/readyz`, configurable latency/error injection | Kubernetes probes, repeatable experiments, model signals and rollup |
+| Telemetry | Optional Azure Monitor OpenTelemetry export and distinct service names | Monitoring resources, diagnostics, trace verification, health model |
+| Delivery | SQL Bicep and access-grant script | Other infrastructure, Kubernetes manifests, Makefile, validation, workshop instructions |
+
+Preserve the application's actual dependency graph rather than replacing it with
+an inaccurate strictly serial chain:
+
+```text
+Client -> Front Door -> APIM -> Inventory API -> Inventory SQL database
+                                   |
+                                   +-> Catalog API -> Catalog SQL database
+                                       (stock adjustments only)
+```
+
+Stock reads do not call Catalog. Catalog failure must continue to block stock
+adjustments with `503` while stock reads and Inventory readiness remain healthy
+when Inventory SQL is available. Each API must remain a separate image and pod.
+
+## Decision register
+
+Accepted decisions are requirements. Open decisions block only the affected work;
+recommendations are not approval to change the architecture.
+
+| ID | Status / topic | Decision or proposed direction |
+| --- | --- | --- |
+| D1 | ACCEPTED: APIM SKU/topology | Use APIM Developer in external VNet mode. AFD reaches its public gateway over HTTPS, without Private Link. Combine an APIM-subnet NSG allowing gateway traffic only from `AzureFrontDoor.Backend` with a global policy validating the exact `X-Azure-FDID` value. Preserve required platform traffic. |
+| D2 | ACCEPTED: resource scope | Create a new isolated environment. Do not modify or delete the existing resources referenced in `AGENTS.md`. |
+| D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/msft-lab.bicepparam`. Subscription, tenant, region, resource group, prefix, budget, owner, and identity values remain placeholders until supplied. |
+| D4 | ACCEPTED: compliance scope | Read the full applicable SFI/S360 control catalog through authorized Agency/EngHub tools and review Bicep against it. No live S360 posture queries, continuous checking, or compliance-scanner integration. Record source-level coverage, gaps, and exceptions; do not claim runtime certification. |
+| D5 | ACCEPTED: development access | Deploy from the development system with its explicit public IP allowlisted where needed. Internal CI/build agents and their network setup are out of scope. See D9 for consequences. |
+| D6 | ACCEPTED: identity/domain scope | No custom domain, client certificates, or user-managed certificates. Use delegated Entra user access tokens for this API, not GitHub/Azure DevOps PATs. App registration is available. See D10-D11. |
+| D7 | ACCEPTED: delivery sequence | First get the app running end to end with basic telemetry. Keep health-model tasks, but implement them only after that milestone is reviewed. |
+| D8 | RESOLVED: Make interface | Prefer `make deploy` and `make deploy-<component>`, with `PARAMS=infra/parameters/msft-lab.bicepparam`. Also support the originally requested `make deploy sql` shorthand with explicit goal dispatch. |
+
+### Additional decisions and remaining review
+
+| ID | Review item | Recommendation / consequence |
+| --- | --- | --- |
+| D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. D1's AFD-facing APIM gateway is the explicit public application origin. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
+| D10 | ACCEPTED FOR NOW: private HTTP Gateway API ingress | Use AKS application-routing Gateway API (`approuting-istio`) with an internal load balancer, an HTTP port 80 listener, and an `HTTPRoute` to Inventory. APIM -> gateway -> application traffic is unencrypted; record the lab exception in the control review. Client -> AFD -> APIM remains HTTPS. Investigate HTTPS separately in the TODO / follow-up section. |
+| D11 | ACCEPTED: personal tokens | Use interactive delegated Entra OAuth tokens for a registered API audience/scope, validated by APIM; no client secret or certificate. Configure the permitted tenant/users. Tokens must never enter parameter files, source control, deployment outputs, or diagnostic logs. |
+| D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by deployment wrappers. Share the same environment file for full and component deployments; wrappers map only relevant fields to focused resource modules. |
+| D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, deferred health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
+| D14 | ACCEPTED: SRE Agent deployment only | Add Azure SRE Agent as an independently deployable infrastructure component and part of full deployment. Provision required identities/diagnostics and operator access only; no custom agent logic, connectors, incident triggers, runbooks, or remediation permissions. |
+
+### Resolved networking topology and ingress
+
+The [feature matrix](https://learn.microsoft.com/en-us/azure/api-management/api-management-features)
+does show Developer support for all three relevant rows: inbound private
+endpoints, VNet injection, and connection to VNet-isolated backends. Those rows
+describe individual capabilities, not every supported combination.
+
+The [private endpoint limitations](https://learn.microsoft.com/en-us/azure/api-management/private-endpoint#limitations)
+explicitly state that classic-tier private endpoints are not supported on
+instances injected into an internal or external VNet. The
+[Front Door integration guide](https://learn.microsoft.com/en-us/azure/frontdoor/standard-premium/how-to-enable-private-link-apim)
+also requires v1 APIM origins to be in public, not VNet, mode.
+
+Thus the sources are consistent: Developer can use VNet injection to reach private
+backends, OR use native inbound Private Link, but not both simultaneously.
+Front Door Private Link requires **Front Door Premium**. An inbound private
+endpoint provides neither outbound backend routing nor application encryption.
+
+D1 is resolved by removing Private Link from AFD -> APIM and using Developer
+external VNet injection for private backend access:
+
+```text
+Client --HTTPS--> AFD --HTTPS/public origin--> APIM Developer
+                    NSG service tag + FDID policy      |
+                                              private VNet routing
+                                                     |
+                                       HTTP/internal Gateway API listener
+                                                     |
+                                           Inventory -> Catalog
+```
+
+The APIM gateway remains publicly addressed but restricted to AFD. Header matching
+alone is spoofable, while the service tag alone permits other customers' Front
+Door profiles; both controls are required. Restrict gateway port 443 from
+`AzureFrontDoor.Backend`, deny other gateway sources (including unintended VNet
+paths), and preserve APIM management, load-balancer probes, and required outbound
+dependencies with separate scoped rules. Global policy inheritance must not allow
+an API/operation policy to bypass the FDID check.
+
+Private Link no longer dictates the Front Door SKU; select Standard/Premium based
+on the approved WAF capabilities and cost. Do not introduce APIM private endpoint
+approval or disable the public gateway required by this topology.
+
+For D10, the managed Gateway API implementation supports HTTP without a TLS
+certificate. Explicit internal-load-balancer configuration is required: its
+default example creates a public load balancer. Restrict private gateway access
+to APIM, retain required probes, and route only Inventory; Catalog stays internal.
+VNet peering provides reachability if APIM and AKS use separate VNets, not TLS.
+Keep D10's plaintext/control exception visible in documentation and source review.
+HTTPS is follow-up work, not a blocker for the initial application milestone.
+
+## Proposed project structure
+
+Keep the five requested infrastructure components and add explicit ownership for
+shared networking and monitoring dependencies:
+
+```text
+infra/
+  parameters/
+    base.bicepparam       # Tracked placeholders/shared defaults, using none
+    msft-lab.bicepparam   # Ignored local overrides, extends base
+    .generated/          # Ignored template-bound leaf parameter files/output
+  deployments/   # Full/component wrappers sharing the typed config contract
+  network/       # VNet, subnets, NSGs, private DNS, explicit developer IP rules
+  sql/           # SQL databases, identities, private endpoint, bootstrap
+  aks/           # Cluster, identity, registry access, private connectivity
+  afd/           # Front Door, WAF, HTTPS routes to restricted public APIM origin
+  apim/          # APIM, API import, backend configuration, policies
+  acr/           # Registry, private endpoint, access configuration
+  monitoring/    # Workspaces, Application Insights, diagnostics
+  sre-agent/     # Azure SRE Agent resource/identities only; no agent logic
+  health-model/  # Deferred until app milestone: entities, signals, rollup
+k8s/             # Namespace, service accounts, deployments, services, policies
+scripts/         # Deployment orchestration, checks, image build, smoke/load tests
+docs/            # Workshop steps, architecture, troubleshooting, public-safe evidence
+services/        # Existing applications and shared code
+Makefile
+TASKS.md
+```
+
+Use Bicep consistently with the existing SQL module. Each component has a
+documented parameter/output contract and can be deployed independently when its
+dependencies already exist. Avoid duplicating ownership of shared resources.
+
+## Shared Bicep parameter design
+
+The recently introduced feature is
+[extendable parameter files](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/bicep-extend):
+`extends` inherits assignments and `base` accesses the inherited values. It
+requires **Bicep CLI 0.44.1 or later**. Select and verify a compatible Azure CLI
+version as part of toolchain preflight; do not assume its bundled Bicep is current.
+
+```text
+base.bicepparam                    using none; shared config/placeholders
+  -> msft-lab.bicepparam           using none; local environment overrides
+      -> .generated/all.bicepparam       using ../../deployments/main.bicep
+      -> .generated/sql.bicepparam       using ../../deployments/sql.bicep
+      -> .generated/aks.bicepparam       using ../../deployments/aks.bicep
+      -> other component leaves
+```
+
+- The root and intermediate files use `using none`. A small generated leaf uses
+  a literal `extends` path to the selected environment file and a literal `using`
+  path to its deployment wrapper. No expression-based/dynamic `extends` is assumed.
+- Generate only binding files, not copied configuration values. Full and component
+  commands select the same `PARAMS` source; fresh-clone checks can use the tracked
+  placeholder source without requiring someone's ignored lab file.
+- All wrappers accept a common typed `config` parameter, using a shared exported
+  type. Keep resource modules narrowly parameterized; wrappers perform the mapping.
+  Subscription/tenant/resource-group selection is also consumed by the launcher,
+  because a parameter value alone does not select an Azure CLI deployment scope.
+- Inheritance does **not** filter unrelated parameters. A final parameter file
+  must match its target template. One common `config` object avoids passing a
+  union of top-level SQL/AKS/APIM parameters to incompatible templates.
+- A file can extend only one parent; chains are supported. Only parameter
+  assignments are inherited, not variables/types/functions. Overrides replace
+  whole values; use explicit `...base.config` and nested spreads where needed.
+- Keep discovered outputs (OIDC issuer, private addresses, principal IDs) separate
+  from static environment inputs. Resolve current dependency outputs for each
+  component; do not bake them into tracked or copied environment files.
+- Use explicit incremental deployments and stable ownership. Component execution
+  must not delete/recreate unrelated resources or implicitly deploy the entire
+  environment. Full orchestration handles the non-Bicep image/SQL/Kubernetes steps.
+- Compile every template-bound leaf, test inherited/overridden values and nested
+  merges, and reject remaining placeholders before any Azure operation. Component
+  checks should require only fields relevant to that component and its dependencies.
+- Ignore `msft-lab.bicepparam` and generated files; never store access tokens,
+  secrets, or certificates even in the ignored parameter file.
+
+The two configuration files added during planning are unbound scaffolding, not
+deployable templates. Typed wrappers and generated leaves are future tasks.
+
+## Ordered implementation tasks
+
+### 0. Approve architecture and establish the baseline
+
+- [ ] Apply accepted D1-D14. Record architecture,
+  SKU/cost tradeoffs, access exceptions, and deployment prerequisites.
+- [ ] Create a reviewed baseline commit of the existing project, excluding local
+  caches, databases, credentials, generated configuration, and temporary files.
+  Review `services/test_smoke_tmp.py` before deciding whether to retain it.
+- [ ] Create each new feature on a separate branch based on the approved baseline;
+  do not implement directly on `main`.
+- [ ] Reconcile README and `AGENTS.md` with the approved SQL-backed, branching
+  dependency graph and new-environment scope.
+- [ ] Run the existing Catalog and Inventory tests before application changes.
+
+**Exit:** Approved architecture and scope, reproducible baseline, no accidental
+inclusion of local/generated or sensitive content.
+
+### 1. Deployment contracts and compliance baseline
+
+- [ ] Define shared non-secret configuration, naming, tags, SKU choices, explicit
+  target subscription/tenant, resource ownership, and stable deployment names.
+- [ ] Implement the shared parameter design: typed config, full/component wrappers,
+  environment inheritance, generated bindings, version checks, and placeholder
+  validation. Verify lab/generated configuration remains ignored by Git.
+- [ ] Define prerequisites: Azure CLI/Bicep, Make, image build tooling, kubectl,
+  Python for tests, SQL tooling, permissions, provider registrations, and quotas.
+- [ ] Read the complete applicable SFI/S360 control documentation through authorized
+  Agency/EngHub tools, not just a general security checklist. Record source/version,
+  applicability or justified non-applicability, and Bicep enforcement for each item:
+  identity, networking, encryption, RBAC, image/dependency security, audit logs,
+  resource ownership, and remediation/exception handling.
+- [ ] Review Bicep source against those controls and record controls that require
+  non-Bicep action or cannot be established by source review. Do not add live
+  compliance checking or claim source review proves deployed compliance.
+- [ ] Keep internal control text, mappings, and exceptions in an authorized
+  internal location; publish only public-safe implementation guidance/status.
+- [ ] Define module inputs/outputs, preflight failures, rerun behavior, readiness
+  checks, timeouts, and safe handling of generated state.
+
+**Exit:** Implementable deployment contracts and a source-review control matrix.
+Unavailable control documentation limits the review explicitly; no live compliance
+scanner or S360 service integration is required.
+
+### 2. Shared networking and development-system access
+
+- [ ] Implement the VNet/subnets, NSGs, private DNS zones/links, and network paths
+  required by the approved APIM/AKS/SQL/ACR topology.
+- [ ] Add the APIM-subnet NSG with `AzureFrontDoor.Backend` gateway access on
+  TCP 443 and explicit denial of other gateway sources. Preserve documented
+  APIM management/probe/dependency rules; do not hardcode AFD IP ranges.
+- [ ] Parameterize the development system's public IPv4 `/32`. Require explicit
+  configuration/confirmation rather than automatically broadening access.
+- [ ] Implement approved AKS API authorized IP ranges and selected-network SQL/ACR
+  access for that IP. Public endpoint access must be enabled for these exceptions;
+  an allowlist cannot make a disabled public endpoint or private AKS API reachable.
+- [ ] Retain private SQL/ACR endpoints for workloads. Account for public versus
+  private DNS resolution from the developer host and from AKS.
+- [ ] Document IP changes, NAT/VPN egress, rule removal, and relevant control gaps.
+  Internal build agents, VPN/bastion provisioning, and CI deployment are out of scope.
+- [ ] Define outbound access for image/package retrieval, Entra authentication,
+  Azure control-plane dependencies, and telemetry without broad inbound access.
+- [ ] Implement D10's private HTTP transport and internal address/DNS without
+  introducing custom domains or user-managed certificates.
+- [ ] Verify DNS and connectivity from the deployment environment and relevant
+  application subnets; validate that unintended public paths are closed.
+
+**Exit:** Workload connectivity and narrow developer access work; off-allowlist
+access is rejected. Public-endpoint exceptions are explicit and source-reviewed.
+
+### 3. Container registry and Kubernetes infrastructure
+
+- [ ] Implement `infra/acr` with the SKU required by approved private networking,
+  admin credentials disabled, identity-based push/pull, developer IP restriction,
+  and appropriate logging.
+- [ ] Implement `infra/aks` with approved API-server access, Entra/RBAC controls,
+  local credentials disabled where supported, OIDC, and workload identity.
+- [ ] Configure node sizing, supported versions, upgrades, network policy, egress,
+  monitoring hooks, and registry pull permissions appropriate to the lab.
+- [ ] Build and publish both `linux/amd64` images from the existing `services/`
+  build context; use immutable image references and retain build provenance.
+- [ ] Scan images/dependencies, remediate findings required by the agreed policy,
+  and verify approved images can be pulled from AKS.
+
+**Exit:** Independently deployable ACR/AKS modules and two usable, identifiable
+application images with validated access controls.
+
+### 4. SQL hardening and database bootstrap
+
+- [ ] Preserve the two databases and separate Entra workload identities.
+- [ ] Remove the default "allow Azure services" firewall rule; use private
+  endpoint/DNS connectivity for AKS and only the explicit developer IP rule for
+  public bootstrap/administration. No broad public SQL access.
+- [ ] Make Entra admin configuration explicit for human or automation deployment;
+  avoid assuming that every deployer is a user.
+- [ ] Run database principal/schema initialization from the allowlisted development
+  system using interactive Entra credentials, repeatable grants, and correct
+  workload identity mapping.
+- [ ] Separate privileged schema/seed initialization from runtime access where
+  required by the control baseline; remove routine `db_ddladmin` access and make
+  only the application changes needed to support that separation.
+- [ ] Address repeated/concurrent initialization and preserve local SQLite
+  development behavior.
+- [ ] Verify each workload identity can access only its own database and has no
+  unnecessary schema-management permissions.
+
+**Exit:** Both services authenticate without SQL passwords over private workload
+paths; developer bootstrap is restricted and repeatable, with least-privilege
+runtime permissions and documented lab exceptions.
+
+### 5. Kubernetes application manifests
+
+- [ ] Add the `inventory` namespace, separate service accounts, workload identity
+  annotations/pod labels, ConfigMaps, Deployments, and ClusterIP Services.
+- [ ] Configure SQL server/database values, `CATALOG_URL`, telemetry settings, and
+  immutable image references from module outputs without committing live secrets.
+- [ ] Add startup/liveness/readiness probes using the existing endpoint semantics;
+  choose timeouts compatible with actual SQL connection behavior.
+- [ ] Set resource requests/limits, non-root execution, no privilege escalation,
+  dropped capabilities, seccomp, and read-only filesystems with explicit writable
+  mounts where the application/exporter needs them.
+- [ ] Add network policies allowing only required ingress/egress, including DNS,
+  identity, SQL, telemetry, and Inventory-to-Catalog traffic.
+- [ ] Expose only Inventory to APIM through the approved private endpoint/ingress;
+  keep Catalog internal unless a separately approved workshop need requires it.
+- [ ] Enable managed Gateway API CRDs and application routing
+  Gateway API, then add an internal `Gateway` using `approuting-istio`, HTTP
+  port 80, and an `HTTPRoute` to Inventory. Do not use the retired NGINX path.
+- [ ] Verify the gateway has no public frontend, APIM can reach its private
+  address, and other sources are blocked except required probes. No TLS Secret
+  or certificate configuration is needed for the HTTP listener.
+- [ ] Verify rollouts, pod restarts, identity token injection, and application
+  reads/adjustments on the actual cluster.
+
+**Exit:** Separate healthy workloads run with required connectivity and preserve
+partial-failure behavior.
+
+### 6. API Management and Front Door
+
+- [ ] Implement APIM Developer in external VNet mode with its identity and
+  connectivity to the AKS private gateway.
+- [ ] Import/version Inventory's OpenAPI contract and configure the private
+  backend, transport per D10, timeouts, and request correlation. Do not assume
+  the current FastAPI service validates backend tokens.
+- [ ] Register the API audience/delegated scope and document interactive user token
+  acquisition. Validate issuer, tenant, audience, expiry, and required scope in APIM;
+  reject expired/wrong-audience/unauthorized tokens. No PATs or stored user tokens.
+- [ ] Remove the client's bearer token before forwarding to the application,
+  which does not consume it and is reached over private HTTP.
+- [ ] Use Azure-provided Front Door/APIM hostnames and platform-managed HTTPS;
+  no custom domains, client certificates, or custom certificate provisioning.
+- [ ] Add rate limits and diagnostic settings;
+  protect or omit development docs and management-only routes.
+- [ ] Implement Front Door HTTPS routing and WAF with an APIM public origin,
+  correct host headers, and certificate validation; no AFD -> APIM Private Link.
+- [ ] Add a global APIM policy rejecting missing/mismatched `X-Azure-FDID`.
+  Obtain the expected profile ID from the AFD resource output, not the request.
+  Ensure all API/operation policies inherit it and pair it with the NSG restriction.
+- [ ] Choose compatible Front Door/APIM probe methods and routes without exposing
+  business operations anonymously or hiding application failures with caching.
+- [ ] Disable API caching by default for reliable inventory behavior and signals.
+- [ ] Verify authenticated end-to-end traffic, rejected unauthorized calls,
+  rejected direct origin/backend access, and repeatable redeployment.
+- [ ] Test direct APIM calls with a forged matching FDID are blocked by the NSG,
+  and requests through a different AFD profile are rejected by the policy.
+
+**Exit:** The approved secure Front Door -> APIM -> AKS request path works and
+cannot be bypassed through an unintended public endpoint.
+
+### 7A. Basic monitoring and running-app milestone
+
+- [ ] Provision Application Insights and the required workspace(s). Distinguish
+  Log Analytics from an Azure Monitor workspace for Prometheus; enable only the
+  collection required by chosen signals and approved cost constraints.
+- [ ] Configure resource diagnostics, AKS collection, retention, telemetry access,
+  sampling, and any required private monitoring connectivity.
+- [ ] Verify request/dependency correlation across APIM, Inventory, Catalog, and
+  SQL, with distinct service identities and no credentials/request bodies leaked.
+
+**Milestone A exit:** Full deployment and component commands work; authenticated
+requests traverse the full application path; tests, source-level control review,
+basic telemetry, the deployment-only SRE Agent component, and recovery/cleanup
+instructions are in place. The health model is not a prerequisite for accepting
+the running app.
+
+### 7B. Azure SRE Agent infrastructure only
+
+- [ ] Confirm supported regions, model-provider availability/data handling, service
+  registration, current ARM/Bicep API support, required properties, and cost.
+  Record missing deployment automation support rather than inventing properties.
+- [ ] Add `infra/sre-agent` and its shared-config deployment wrapper. Parameterize
+  the agent name, region, model provider, and operator principal; retain placeholders
+  until values are supplied. Keep its region configurable independently of AKS.
+- [ ] Deploy the agent resource and required system/user-assigned identities.
+  Configure required agent diagnostics using the monitoring module outputs;
+  distinguish agent-infrastructure logging from a workload telemetry connector.
+- [ ] Grant only required platform permissions and scoped operator access (such
+  as SRE Agent Administrator on the agent). Do not grant workload Contributor,
+  subscription-wide access, or Kubernetes administration privileges.
+- [ ] Validate the service's supported networking/access model against the lab
+  controls. Its management/UI endpoint is not the AKS private gateway; do not
+  assume the service can be placed behind that gateway or has private access.
+- [ ] Do not add custom instructions/subagents, repository or telemetry connectors,
+  knowledge uploads, incident integrations, scheduled triggers, runbooks, or
+  autonomous remediation. Do not run chats/investigations as a deployment test.
+- [ ] Verify provisioning status, identities, intended role assignments, outputs,
+  and idempotent redeployment. Provide resource ID/access URL without enabling
+  operational workflows.
+- [ ] Document baseline/always-on costs even without custom logic, and include the
+  agent plus owned identities/role assignments in guarded cleanup.
+
+**Exit:** Azure SRE Agent is provisioned and accessible to the intended operator,
+without configured workload integrations or custom agent behavior. Provisioning
+does not claim the agent can diagnose or remediate the workshop.
+
+### 7C. Health model backlog (after Milestone A review)
+
+- [ ] Confirm health-model availability, permissions, supported deployment APIs,
+  and chosen signal costs only when beginning this follow-on phase.
+- [ ] Define workload and operation entities, infrastructure entities, and both
+  databases. Model stock reads and stock adjustments separately so Catalog
+  failure does not incorrectly imply total inventory unavailability.
+- [ ] Select signals for availability, errors, latency, pod readiness, and database
+  dependencies; specify thresholds, evaluation windows, missing-data behavior,
+  recovery criteria, and expected propagation delay.
+- [ ] Implement the health model using supported IaC/CLI interfaces; document any
+  unavoidable manual steps rather than claiming unsupported automation.
+- [ ] Add narrowly scoped health-state alerts/action groups if approved, with
+  notifications disabled or routed safely during workshop failure exercises.
+
+**Milestone B exit:** Real telemetry drives the model, and observed health rollup
+matches operation-level dependency behavior. This phase follows, not blocks,
+Milestone A.
+
+### 8. Makefile orchestration
+
+- [ ] Implement `make help`, `make check`, and `make deploy` with prerequisite
+  validation and explicit configuration.
+- [ ] Use `make deploy` and `make deploy-<component>` as canonical commands with
+  `PARAMS=infra/parameters/msft-lab.bicepparam`; support `make deploy sql` and
+  equivalent component shorthands for the originally requested interface.
+- [ ] Include `make deploy-sre-agent` / `make deploy sre-agent` using the same
+  `PARAMS` source; include resource-only SRE Agent provisioning in full deployment.
+- [ ] Handle Make's multi-goal semantics explicitly: `make deploy sql` must select
+  SQL only, not execute the full `deploy` target followed by an unrelated goal.
+  Reject unknown/ambiguous selections and prevent unsafe parallel execution.
+- [ ] Pass module outputs to dependents without hardcoded resource IDs or secrets.
+  Components must accept existing dependency inputs and report missing ones clearly.
+- [ ] Compile the selected parameter inheritance chain and use its resolved
+  deployment context for explicit CLI scope selection. Test alternate parameter
+  paths, nested overrides, missing dependencies, and rejection of placeholders.
+- [ ] Sequence deployments, image publication, schema bootstrap, manifests,
+  API import, AFD profile-ID policy wiring, NSG restrictions, and SRE Agent
+  provisioning correctly. Keep health-model deployment an explicit later target;
+  initial `make deploy` stops at the running-app milestone.
+- [ ] Add bounded waits/retries for Azure provisioning, RBAC propagation, image
+  availability, pod rollout, and telemetry ingestion; preserve actionable errors.
+- [ ] Add validation/what-if, smoke-test, traffic/fault-reset, and guarded cleanup
+  targets with documented scope.
+- [ ] Test fresh deployment, component-only updates, reruns, and resumption after
+  partial failure. A rerun must not reset data or rotate identities unexpectedly.
+
+**Exit:** One end-to-end command and independent component commands are
+predictable, repeatable, and safe.
+
+### 9. Validation and source-level control review
+
+- [ ] Run existing service tests plus focused tests for changed initialization,
+  authentication, telemetry, and failure behavior.
+- [ ] Build/lint Bicep, validate manifests/policies, check shell scripts, build both
+  images, and test Make goal dispatch without provisioning unrelated resources.
+- [ ] Keep checks runnable locally. Internal CI/build-agent provisioning and Azure
+  deployment pipeline work are out of scope for this phase.
+- [ ] Verify live happy paths and negative cases: unauthorized API calls, direct
+  backend bypass, cross-database access, missing dependencies, and failed rollout.
+- [ ] Review every applicable documented control against Bicep and related
+  manifests; remediate source-level gaps and record D9/D10 tradeoffs. No real-time
+  S360 queries or live compliance assessment integration.
+- [ ] Functionally verify developer IP restrictions and blocked unintended backend
+  access, no stored cloud credentials, and required diagnostic collection. These
+  deployment smoke tests are not an organizational compliance certification.
+
+**Exit:** Functional checks and source-level control review are recorded;
+unreviewable controls, unresolved findings, and lab exceptions are explicit.
+
+### 10. Workshop guide, exercises, and cleanup
+
+- [ ] Keep the README's simple Mermaid architecture diagram current with the
+  implemented topology. Include protocol/security boundaries, both SQL databases,
+  image distribution, monitoring, deferred health model, and the separate
+  deployment-only SRE Agent. Do not imply SRE integrations already exist.
+- [ ] Document prerequisites, architecture, expected costs/deployment times,
+  permissions, configuration, full deployment, and each component command.
+- [ ] Provide a bounded, authenticated traffic generator for stock reads and
+  adjustments, with deterministic data preparation and no accidental overselling.
+- [ ] Add exercises for healthy baseline, Catalog errors/latency, Inventory
+  errors/latency, and isolated database connectivity failure. API behavior and
+  recovery belong to Milestone A; model-state exercises follow in Milestone B.
+- [ ] For every exercise document the expected API behavior, signal/state changes,
+  observation window, recovery command, and return-to-healthy confirmation.
+- [ ] Keep fault injection opt-in and limited to this workshop environment;
+  never exercise faults against the existing shared resources.
+- [ ] Explain that SQL/network failures can remove ready endpoints, while
+  application fault injection deliberately leaves probes unaffected.
+- [ ] Add troubleshooting for private DNS, identity/RBAC, image pulls, SQL grants,
+  APIM provisioning, NSG/FDID filtering, and missing/late telemetry.
+- [ ] Implement cleanup with explicit target confirmation and ownership checks;
+  delete only workshop-owned resources in dependency-aware order and document
+  SQL data loss, retained resources, and lingering billable resources.
+- [ ] Complete a clean-environment walkthrough: deploy, rerun, component update,
+  app-level exercises, recovery, cleanup, and confirmation of no unintended
+  leftovers. Extend the walkthrough with model-state exercises after Milestone B.
+
+**Exit:** A participant can complete the workshop and remove its resources using
+the documented commands without undocumented manual fixes.
+
+## Deployment dependency order
+
+The Makefile can be developed incrementally alongside each module. The intended
+resource execution order, once architectural decisions are approved, is:
+
+```text
+Parameter inheritance / source-control review / preflight / resource group
+  -> Network + developer IP rules + core monitoring resources
+  -> ACR + AKS
+  -> SQL + federated identities (requires AKS OIDC issuer)
+  -> Image publication + database bootstrap
+  -> Kubernetes applications + private ingress
+  -> APIM backend/API configuration
+  -> Front Door + APIM global FDID policy + AFD-only gateway NSG rules
+  -> Final diagnostics + functional checks + source-level control review
+  -> Azure SRE Agent resource-only provisioning (depends on core monitoring)
+  -> Running app + app-level recovery/cleanup walkthrough (Milestone A)
+  -> Review before continuing
+  -> Health model + model-state exercises (Milestone B)
+```
+
+Split resources from later wiring when necessary to avoid circular dependencies,
+especially monitoring associations and Front Door profile-ID/APIM policy wiring.
+Keep the APIM gateway fail-closed until the expected AFD profile ID is available;
+never temporarily omit origin restrictions to work around ordering.
+Independent component deployment means deploying that component against declared
+existing prerequisites, not pretending it has no dependencies.
+
+## Completion criteria
+
+### Milestone A: running application
+
+- [ ] The approved architecture is fully represented in infrastructure code and
+  manifests, and both application tiers retain their separate images/pods.
+- [ ] `make deploy` works from the documented execution environment; every
+  requested component command updates only its intended scope.
+- [ ] Authenticated traffic traverses Front Door and APIM to the APIs and SQL;
+  unintended bypass paths are blocked.
+- [ ] Shared inherited configuration works for full and independent deployments;
+  lab values/generated files are ignored and placeholders cannot be deployed.
+- [ ] Basic correlated telemetry, app-level failures/recovery, relevant tests,
+  and deployment checks work.
+- [ ] Applicable SFI/S360 documentation has been reviewed against source; gaps and
+  public-access/transport exceptions are recorded without claiming live compliance.
+- [ ] No custom domains/certificates or internal build-agent work were introduced.
+- [ ] README has a simple complete diagram that matches implementation, labels
+  private HTTP clearly, and distinguishes the deferred health model.
+- [ ] SRE Agent supports full and component deployment with only required
+  infrastructure/identities; no custom logic, connectors, triggers, or remediation.
+- [ ] Application workshop instructions, cost guidance, and safe cleanup have
+  been exercised end to end.
+
+### Milestone B: health-model workshop
+
+- [ ] After Milestone A review, deploy the health model and demonstrate healthy,
+  degraded, unhealthy, and recovered behavior appropriate to each operation.
+- [ ] Complete model exercises, signal/rollup documentation, and model cleanup.
+
+## TODO / follow-up: HTTPS for private AKS ingress
+
+This is intentionally deferred; D10 uses private HTTP for the initial lab.
+
+- [ ] Determine which hops need encryption: APIM -> Gateway only, or also Gateway
+  -> Inventory and Inventory -> Catalog. Gateway TLS termination alone leaves the
+  in-cluster HTTP hops unencrypted.
+- [ ] Review applicable encryption/issuer controls and choose an approved
+  certificate source. Evaluate an organizational CA versus a lab-only private CA;
+  do not assume a lab CA meets organizational requirements.
+- [ ] Design private DNS and a server certificate with the matching DNS SAN,
+  Key Vault storage/access, gateway certificate synchronization, and an HTTPS
+  listener on port 443.
+- [ ] Configure APIM's issuing-CA trust and HTTPS backend URL, preserving both
+  certificate-chain and hostname validation.
+- [ ] Automate certificate issuance/renewal, rotation, expiry monitoring, and
+  cleanup; keep keys out of source, parameter files, and deployment logs. Do not
+  recreate the CA or break APIM trust on ordinary redeployment.
+- [ ] Test private DNS, trusted/untrusted and expired certificates, rotation,
+  rollback, and blocked plaintext access after cutover.
+- [ ] Review added infrastructure/cost, update the diagram/control matrix, and
+  obtain approval before replacing the initial HTTP configuration.
+
+## Public references used for planning
+
+- [Azure Monitor health models overview](https://learn.microsoft.com/en-us/azure/azure-monitor/health-models/overview)
+- [API Management feature matrix](https://learn.microsoft.com/en-us/azure/api-management/api-management-features)
+- [API Management inbound private endpoints and classic-tier limitations](https://learn.microsoft.com/en-us/azure/api-management/private-endpoint)
+- [Front Door Premium Private Link to API Management](https://learn.microsoft.com/en-us/azure/frontdoor/standard-premium/how-to-enable-private-link-apim)
+- [Front Door origin security: service tag and FDID checks together](https://learn.microsoft.com/en-us/azure/frontdoor/origin-security)
+- [AKS application-routing Gateway API: HTTP listeners and internal load balancers](https://learn.microsoft.com/en-us/azure/aks/app-routing-gateway-api)
+- [Extendable Bicep parameter files: extends, base, and version requirements](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/bicep-extend)
+- [Bicep parameter files: using none and template parameter matching](https://learn.microsoft.com/en-us/azure/azure-resource-manager/bicep/parameter-files)
+- [Azure SRE Agent creation, identities, and optional integrations](https://learn.microsoft.com/en-us/azure/sre-agent/create-and-set-up)
+- [Gateway API Azure DNS and Key Vault TLS integration](https://learn.microsoft.com/en-us/azure/aks/app-routing-gateway-api-dns-tls)
+- [APIM custom CA trust](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-ca-certificates)
+
+Recheck service/SKU/region support during implementation. No live Azure resources
+or organizational compliance state were assessed as part of this planning pass.
