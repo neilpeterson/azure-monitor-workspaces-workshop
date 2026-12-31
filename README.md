@@ -2,11 +2,42 @@
 
 A small inventory system for testing [Azure Monitor health models](https://learn.microsoft.com/en-us/azure/azure-monitor/health-models/overview). See [TASKS.md](TASKS.md) for the agreed architecture, delivery plan, and follow-ups.
 
+## Quickstart
+
+Work from the repository root on `staging`. Complete the
+[one-time setup](docs/workshop.md#before-deploying): Azure login, required tools,
+Python dependencies, and the ignored `infra/parameters/msft-lab.bicepparam`.
+Keep an existing parameter file; only copy the example when creating a new one.
+**No local Docker is required. Azure resources incur charges.**
+
+| Command | What it does |
+| --- | --- |
+| `make plan` | Show the deployment order; creates nothing. |
+| `make check` | Compile Bicep/parameters and run local tests; creates no Azure resources. |
+| `make deploy` | Deploy the full lab: infrastructure, images, SQL bootstrap, AKS workloads, and API smoke checks. |
+| `make images` | Build both images remotely in ACR and scan them with Trivy; save digests only when both pass. |
+| `make bootstrap` | Initialize both SQL databases and grant workload-identity access using the configured SQL administrator. |
+| `make apps` | Deploy the previously scanned images and private gateway to AKS; wait for readiness. |
+| `make smoke` | Test the public API: read stock, add one unit, and remove it to restore the quantity. |
+| `make deploy sql` | Update just SQL; other components are not redeployed. |
+
+For a new lab, run `make check` followed by `make deploy`. The separate
+`images`, `bootstrap`, `apps`, and `smoke` commands are for resuming or updating
+an existing deployment; you do not need to run them again after a successful
+`make deploy`. Image builds require committed source changes.
+
+All commands use the same inherited parameter file. Select a different one with
+`PARAMS=path/to/environment.bicepparam`. Use `make what-if COMPONENT=sql` to preview
+a component update. See the [walkthrough](docs/workshop.md) for other components,
+costs, and cleanup, and [troubleshooting](docs/troubleshooting.md) for failures.
+Health models, private HTTP-to-HTTPS migration, and API caller authentication
+remain follow-ups; SRE Agent is deployed without workload integrations.
+
 ## Target architecture
 
-This diagram describes the solution implemented on `staging`, not an already
-verified Azure deployment. Live acceptance and remaining control-review work are
-tracked in `TASKS.md`.
+The public request path was validated in the deployed lab on 2026-12-31.
+The diagram includes the deferred health-model phase; remaining acceptance and
+control-review work is tracked in `TASKS.md`.
 
 ```mermaid
 flowchart TB
@@ -55,37 +86,73 @@ reach the Front Door endpoint can read stock and submit adjustments without a
 token or API key. NSG/FDID restrictions protect the origin, not caller identity.
 Use disposable lab data only; restoring authentication is tracked in `TASKS.md`.
 
-## Deploy the lab
+## Test the deployed API
 
-Start with the [staging walkthrough](docs/workshop.md), including prerequisites,
-cost review, and the
-[source-level control review](docs/controls.md). Use a new isolated resource group;
-the existing reference resources are not deployment targets.
+For the current lab, no bearer token or API key is needed:
 
 ```bash
-# Only copy if you do not already have a local lab parameter file.
-cp infra/parameters/lab.example.bicepparam infra/parameters/msft-lab.bicepparam
-# Fill the placeholders in the ignored msft-lab.bicepparam.
-make plan
-make check
-make deploy
+API_URL="https://afd-health-model-msft-lab-zahxd6r6yqqzq-ayhjhaedcdbqhwgn.b02.azurefd.net"
+
+# Read all stock, one item, and its adjustment history (HTTP 200).
+curl --fail-with-body -sS "$API_URL/stock"
+curl --fail-with-body -sS "$API_URL/stock/SKU-1001"
+curl --fail-with-body -sS "$API_URL/stock/SKU-1001/adjustments"
+
+# Automated read/write check using your configured lab's deployment outputs.
+make smoke
 ```
 
-`make deploy` orchestrates infrastructure, remote ACR image builds, database bootstrap, workloads,
-and smoke checks. `make deploy-sql` (or `make deploy sql`) updates only SQL against
-its existing prerequisites. All components use the same inherited parameter
-source; set `PARAMS=path/to/environment.bicepparam` to select another environment.
-`make deploy-sre-agent` provisions only the agent resource/identities and operator
-access, without agent logic, workload connectors, or remediation.
+To test writes manually, add one unit and then remove it. Both requests should
+return HTTP 201; adjustments exercise Inventory, Catalog, and both SQL databases.
 
-`make what-if` previews the composed infrastructure against an existing owned
-resource group; `make what-if COMPONENT=sql` previews a component using recorded
-dependency outputs. `make destroy CONFIRM=<exact-resource-group>` removes only the
-owned workshop group, including its SQL data.
+```bash
+curl --fail-with-body -sS -w '\nHTTP %{http_code}\n' \
+  "$API_URL/stock/SKU-1001/adjustments" \
+  -H 'Content-Type: application/json' \
+  -d '{"delta":1,"reason":"README test receive"}' &&
+curl --fail-with-body -sS -w '\nHTTP %{http_code}\n' \
+  "$API_URL/stock/SKU-1001/adjustments" \
+  -H 'Content-Type: application/json' \
+  -d '{"delta":-1,"reason":"README test restore"}'
+```
 
-Health models are an [explicit follow-on milestone](docs/health-model.md), not part
-of the initial deployment. HTTPS for private application traffic is also deferred.
-See [troubleshooting](docs/troubleshooting.md) for connectivity and identity issues.
+These writes restore the quantity but leave adjustment-history records. If a
+request fails, inspect stock/history before retrying: POSTs are not idempotent.
+The shared business-request limit is 60/minute. Catalog, `/docs`, `/healthz`,
+and `/readyz` are not public APIM operations.
+
+For another deployment, discover its URL instead of using the lab URL above:
+
+```bash
+API_URL="$(az deployment group show \
+  --subscription '<SUBSCRIPTION_ID>' \
+  --resource-group '<RESOURCE_GROUP>' \
+  --name workshop-afd \
+  --query properties.outputs.result.value.endpointUrl --output tsv)"
+```
+
+## Created resources
+
+The [resource inventory](docs/resources.md) lists every resource returned for the
+lab and AKS-managed resource groups, plus nested configuration and Kubernetes
+objects. It was checked against Azure and the supplied portal screenshot on
+2026-12-31.
+
+| Area | Resources |
+| --- | --- |
+| Public entry | Front Door Premium, endpoint/routing, WAF policy, APIM Developer. |
+| Applications | AKS, node pool, private gateway, separate Inventory/Catalog deployments. |
+| Images | ACR Premium, private endpoint, managed build pool (zero instances while idle). |
+| Data | Azure SQL server, `inventory` and `catalog` databases, private endpoint. |
+| Network | VNet, four subnets, NSGs, private DNS, NAT gateway, public IPs, load balancers, NICs. |
+| Identity | AKS, workload, add-on, APIM, and SRE identities with scoped permissions. |
+| Observability | Log Analytics, Application Insights, data collection rule, diagnostics, smart detector alert. |
+| SRE Agent | Agent resource and identities only; no workload connectors or remediation. |
+
+Keep the inventory current whenever deployment resources change; its
+[refresh commands](docs/resources.md#keeping-this-inventory-current) include both
+resource groups and children omitted from the portal's main list.
+Azure Monitor health models are [not deployed yet](docs/health-model.md).
 
 ## Services
 
