@@ -12,8 +12,9 @@ workshop/environment ownership tags. Do not add those tags to a shared group to
 bypass the check.
 
 Required tools are Azure CLI 2.86+, Bicep 0.44.1+, Python 3.12+, Make, Docker with
-an active daemon, kubectl, and kubelogin. Install the service requirements in an
-isolated virtual environment. The deployment identity needs resource deployment,
+an active daemon, Trivy, kubectl, and kubelogin. Install the service requirements in an
+isolated virtual environment, plus ODBC Driver 18 for SQL Server for real SQL
+bootstrap. The deployment identity needs resource deployment,
 managed identity, and scoped role-assignment permissions. SQL bootstrap requires
 the configured Entra SQL administrator, not merely Azure resource Contributor.
 
@@ -24,6 +25,9 @@ SRE Agent can incur baseline charges with no agent logic configured.
 
 ```bash
 git switch staging
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r services/requirements-dev.txt \
+  -r services/catalog/requirements.txt -r services/inventory/requirements.txt
 az login --tenant <TENANT_ID>
 cp infra/parameters/lab.example.bicepparam infra/parameters/msft-lab.bicepparam
 # Edit msft-lab.bicepparam. It is deliberately ignored by Git.
@@ -72,6 +76,9 @@ references, initializes SQL with the administrator identity, applies workloads,
 and checks the request path. It excludes the deferred health model and HTTPS
 follow-up. Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.
+Images are scanned locally with Trivy before publication; HIGH/CRITICAL findings
+stop the pipeline. Reused images are rescanned against the current vulnerability
+database. Remediate findings in a new source commit rather than bypassing the gate.
 
 Independent updates use the same environment source:
 
@@ -91,6 +98,10 @@ Component commands require their recorded dependency deployments to exist and be
 successful. They do not redeploy everything implicitly. Shared defaults come
 from `base.bicepparam`; environment overrides replace/merge them with `extends`
 and `base`; generated leaf files bind that same configuration to each component.
+After infrastructure and `make images`, use `make render` to inspect the complete
+Kubernetes manifest list in the reported ignored `.lab/.../runtime.json` file.
+`make apps` applies those generated resources with an isolated kubeconfig; it
+does not change your normal kubectl context.
 
 Use `make what-if COMPONENT=sql` against an existing lab to inspect a component
 update using its recorded dependency outputs. `make what-if` uses the composed
