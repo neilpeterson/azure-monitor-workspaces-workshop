@@ -4,9 +4,9 @@ A small inventory system for testing [Azure Monitor health models](https://learn
 
 ## Target architecture
 
-This diagram describes the planned solution, not an already deployed environment.
-The two APIs and initial SQL infrastructure exist; the remaining deployment work
-is tracked in `TASKS.md`.
+This diagram describes the solution implemented on `staging`, not an already
+verified Azure deployment. Live acceptance and remaining control-review work are
+tracked in `TASKS.md`.
 
 ```mermaid
 flowchart TB
@@ -47,6 +47,38 @@ Private application traffic uses HTTP for now; HTTPS is a follow-up, not implied
 by VNet isolation. SQL connections remain encrypted with Entra workload identity.
 Developer administration/bootstrap uses narrow public-IP exceptions for the AKS
 API server, SQL, and ACR; the application gateway remains private.
+
+## Deploy the lab
+
+Start with the [staging walkthrough](docs/workshop.md), including prerequisites,
+Entra API registration, cost review, and the
+[source-level control review](docs/controls.md). Use a new isolated resource group;
+the existing reference resources are not deployment targets.
+
+```bash
+# Only copy if you do not already have a local lab parameter file.
+cp infra/parameters/lab.example.bicepparam infra/parameters/msft-lab.bicepparam
+# Fill the placeholders in the ignored msft-lab.bicepparam.
+make plan
+make check
+make deploy
+```
+
+`make deploy` orchestrates infrastructure, images, database bootstrap, workloads,
+and smoke checks. `make deploy-sql` (or `make deploy sql`) updates only SQL against
+its existing prerequisites. All components use the same inherited parameter
+source; set `PARAMS=path/to/environment.bicepparam` to select another environment.
+`make deploy-sre-agent` provisions only the agent resource/identities and operator
+access, without agent logic, workload connectors, or remediation.
+
+`make what-if` previews the composed infrastructure against an existing owned
+resource group; `make what-if COMPONENT=sql` previews a component using recorded
+dependency outputs. `make destroy CONFIRM=<exact-resource-group>` removes only the
+owned workshop group, including its SQL data.
+
+Health models are an [explicit follow-on milestone](docs/health-model.md), not part
+of the initial deployment. HTTPS for private application traffic is also deferred.
+See [troubleshooting](docs/troubleshooting.md) for connectivity and identity issues.
 
 ## Services
 
@@ -102,34 +134,14 @@ docker build --platform linux/amd64 -f inventory/Dockerfile -t <registry>/invent
 
 The containers listen on port `8080` and run as a non-root user.
 
-## Deploy Azure SQL
+## SQL access and initialization
 
-[`infra/sql/main.bicep`](infra/sql/main.bicep) creates:
+[`infra/sql/main.bicep`](infra/sql/main.bicep) creates an Entra-only logical server,
+one database per API, and separate user-assigned workload identities federated to
+`<service>-api` service accounts in namespace `inventory`. Workloads connect through
+a private endpoint; only the configured developer IP may use public access.
 
-- A logical SQL server with Microsoft Entra-only authentication. The deploying user is the default admin.
-- One database per service (`catalog`, `inventory`).
-- One user-assigned managed identity per service, federated to Kubernetes service account `<service>-api` in namespace `inventory`.
-
-The AKS cluster's OIDC issuer URL is a required parameter, and the cluster must have OIDC issuer and workload identity enabled. If the cluster changes, redeploy with the new issuer URL; the identities and databases are unchanged.
-
-```bash
-RG=rg-inventory-lab
-az group create -n $RG -l eastus2
-
-ISSUER=$(az aks show -g <aks-resource-group> -n <aks-name> --query oidcIssuerProfile.issuerUrl -o tsv)
-MY_IP=$(curl -s https://api.ipify.org)
-
-az deployment group create -g $RG -n inventory-sql \
-  --template-file infra/sql/main.bicep \
-  --parameters aksOidcIssuerUrl=$ISSUER clientIpAddress=$MY_IP
-
-# Create a database user for each workload identity (requires go-sqlcmd: brew install sqlcmd)
-bash infra/sql/grant-access.sh $RG inventory-sql
-
-# Values for the Kubernetes manifests
-az deployment group show -g $RG -n inventory-sql --query properties.outputs -o json
-```
-
-Each identity gets `db_datareader`, `db_datawriter`, and `db_ddladmin` on its own database only. The services create their own tables at startup.
-
-To connect from AKS, label each pod with `azure.workload.identity/use: "true"`, use the `<service>-api` service account annotated with `azure.workload.identity/client-id: <clientId>`, and set `SQL_SERVER` and `SQL_DATABASE`.
+The configured SQL administrator performs explicit schema/seed bootstrap.
+Deployed application identities receive data access to their own database only,
+not `db_ddladmin`. Local SQLite development retains automatic initialization.
+If the AKS OIDC issuer changes, redeploy the SQL component to update federation.

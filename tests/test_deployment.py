@@ -32,7 +32,7 @@ def configuration():
         "auth": {"apiAudience": "<NOT_CONFIGURED>", "delegatedScope": "<NOT_CONFIGURED>", "allowedUserObjectIds": ["33333333-3333-3333-3333-333333333333"]},
         "healthModel": {"location": "eastus2"},
         "apim": {"publisherName": "Lab", "publisherEmail": "lab@example.com", "backendTransport": "http"},
-        "sreAgent": {"name": "lab-sre", "location": "eastus2", "operatorObjectId": "33333333-3333-3333-3333-333333333333"},
+        "sreAgent": {"name": "lab-sre", "location": "eastus2", "operatorObjectId": "33333333-3333-3333-3333-333333333333", "modelProvider": "MicrosoftFoundry"},
     }
 
 
@@ -123,6 +123,32 @@ class DeploymentTests(unittest.TestCase):
         for goals in (["deploy", "sql", "aks"], ["deploy", "destroy"], ["sql"], ["deploy-sql", "destroy"]):
             result = subprocess.run(["make", "-n", *goals], cwd=ROOT, text=True, capture_output=True)
             self.assertNotEqual(result.returncode, 0, goals)
+
+    def test_http_smoke_is_executed_not_only_previewed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            with patch.object(lab, "lab_directory", return_value=Path(temporary)), patch.object(lab, "outputs", return_value={"endpointUrl": "https://lab.example.test"}), patch.object(lab, "run", return_value="ok") as run:
+                lab.runtime_actions(configuration(), ("smoke",), None)
+                arguments = run.call_args.args[0]
+                self.assertIn("--execute", arguments)
+                self.assertIn("https://lab.example.test", arguments)
+
+    def test_health_opt_in_reaches_template(self):
+        assignments = {}
+
+        def azure_call(*args):
+            for arg in args:
+                if isinstance(arg, str) and arg.startswith("@"):
+                    assignments.update(__import__("json").loads(Path(arg[1:]).read_text()))
+            return "{}"
+
+        with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
+            lab.deploy_component(configuration(), "lab.bicepparam", "health-model")
+        self.assertEqual(assignments["enableHealthModel"], {"value": True})
+
+    def test_images_require_committed_source(self):
+        with patch.object(lab, "require_tools"), patch.object(lab, "run", side_effect=["1", " M services/app.py"]):
+            with self.assertRaisesRegex(lab.LabError, "Commit source"):
+                lab.build_images(configuration(), {})
 
 
 if __name__ == "__main__":

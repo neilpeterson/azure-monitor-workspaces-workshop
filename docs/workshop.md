@@ -53,9 +53,13 @@ audience. Configure the API to issue v2 access tokens when using the v2 issuer.
 APIM checks issuer, tenant, audience, expiration, and scope.
 
 Obtain a delegated access token for that API using your approved interactive
-OAuth client. Supply it through the documented runtime token input, never a
+OAuth client. Supply it through `LAB_BEARER_TOKEN` using a secure prompt or your
+approved credential tooling, never a
 parameter file, Make command-line variable, shell command history, or Git.
 An ARM token or a GitHub/Azure DevOps PAT is not an API access token.
+The explicit `auth.allowedUserObjectIds` list restricts accepted users. Full
+deployment requires a token for its smoke check; if the token expires during a
+long APIM deployment, acquire a new one and rerun `make smoke`.
 
 ## Deploy or resume
 
@@ -89,9 +93,10 @@ from `base.bicepparam`; environment overrides replace/merge them with `extends`
 and `base`; generated leaf files bind that same configuration to each component.
 
 Use `make what-if COMPONENT=sql` against an existing lab to inspect a component
-update. A full what-if that reads dependency outputs requires those dependencies
-already to exist; it is not a simulated fresh deployment or a substitute for
-offline Bicep compilation.
+update using its recorded dependency outputs. `make what-if` uses the composed
+infrastructure template and needs an existing owned resource group, but can
+preview new component resources without recorded dependency deployments. Neither
+command simulates image publication, SQL bootstrap, or Kubernetes rollout.
 
 On interruption, inspect the named `workshop-<component>` Azure deployment before
 rerunning. Retry the failed component, then the later stages. SQL bootstrap must
@@ -150,10 +155,15 @@ running-app milestone is reviewed.
 ## SRE Agent boundary
 
 The agent component provisions only its Azure resource, required identities,
-infrastructure diagnostics, and scoped operator access. Do not configure
+and scoped operator access. Optional agent logging is deliberately omitted:
+the documented connection-string integration does not establish compatibility
+with the lab's Entra-only shared Application Insights ingestion. It must not weaken
+that control. Do not configure
 repository/log connectors, custom agent instructions, scheduled triggers,
 incident responders, or remediation privileges in this phase. Verify resource
 provisioning and permissions without starting a chat/investigation.
+The verified model-provider identifiers are `MicrosoftFoundry` and `Anthropic`;
+availability and data handling depend on region/subscription. No model is pinned.
 
 ## Cleanup
 
