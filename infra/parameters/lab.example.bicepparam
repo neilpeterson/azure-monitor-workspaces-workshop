@@ -10,12 +10,12 @@ param config = {
     location: '<AZURE_REGION>'
     resourceGroupName: '<NEW_WORKSHOP_RESOURCE_GROUP>'
     namePrefix: '<LOWERCASE_UNIQUE_PREFIX>'
-    environmentName: 'msft-lab'
+    environmentName: '<ENVIRONMENT_NAME>'
   }
   tags: {
     ...base.config.tags
     owner: '<OWNER>'
-    environment: 'msft-lab'
+    environment: '<ENVIRONMENT_NAME>'
   }
   developerAccess: {
     publicIpv4Cidr: '<YOUR_PUBLIC_IPV4>/32'

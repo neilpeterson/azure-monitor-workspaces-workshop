@@ -7,6 +7,8 @@ type WorkshopConfig = {
     resourceGroupName: string
     namePrefix: string
     environmentName: string
+    protectedResourceGroupNames: string[]?
+    protectedClusterNames: string[]?
   }
   tags: {
     *: string

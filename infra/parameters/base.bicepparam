@@ -1,6 +1,6 @@
 using none
 
-// Copy environment-specific overrides into msft-lab.bicepparam. Never add tokens.
+// Copy environment-specific overrides into local.bicepparam. Never add tokens.
 param config = {
   deployment: {
     subscriptionId: '<SUBSCRIPTION_ID>'
@@ -9,6 +9,9 @@ param config = {
     resourceGroupName: '<RESOURCE_GROUP_NAME>'
     namePrefix: '<NAME_PREFIX>'
     environmentName: '<ENVIRONMENT_NAME>'
+    // Set existing shared-resource exclusions only in ignored local overrides.
+    protectedResourceGroupNames: []
+    protectedClusterNames: []
   }
   tags: {
     owner: '<OWNER>'

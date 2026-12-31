@@ -1,5 +1,5 @@
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
-PARAMS ?= infra/parameters/msft-lab.bicepparam
+PARAMS ?= infra/parameters/local.bicepparam
 COMPONENTS := monitoring network acr aks sql afd apim sre-agent health-model
 SELECTED := $(filter $(COMPONENTS),$(MAKECMDGOALS))
 LAB := $(PYTHON) scripts/lab.py --params "$(PARAMS)"

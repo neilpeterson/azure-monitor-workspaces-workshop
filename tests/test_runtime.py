@@ -122,7 +122,7 @@ def test_fault_uses_only_named_deployment_and_bounded_rollout(monkeypatch):
     cluster = object.__new__(runtime.Cluster)
     monkeypatch.setattr(cluster, "call", lambda *a, **k: calls.append(a) or "")
     monkeypatch.setattr(cluster, "guard_namespace", lambda: None)
-    monkeypatch.setattr(runtime, "Cluster", lambda expected_cluster: cluster)
+    monkeypatch.setattr(runtime, "Cluster", lambda expected_cluster, protected_clusters=(): cluster)
     runtime.fault({"aks": {"clusterName": "test-cluster"}}, "catalog", 1, 0)
     assert calls == [
         ("set", "env", "deployment/catalog-api", "FAULT_ERROR_RATE=1", "FAULT_LATENCY_MS=0"),
@@ -181,6 +181,27 @@ def test_context_must_match_isolated_cluster_state(tmp_path, monkeypatch):
         "contexts": [{"name": "workshop", "context": {"cluster": "another-cluster"}}]}))
     with pytest.raises(ValueError, match="does not match"):
         runtime.Cluster("expected-cluster")
+
+
+@pytest.mark.parametrize("context", ["workshop", "AKS-SHARED-MONITORING-admin"])
+def test_configured_shared_cluster_is_protected(tmp_path, monkeypatch, context):
+    kubeconfig = tmp_path / "kubeconfig"
+    kubeconfig.write_text("test")
+    monkeypatch.setenv("KUBECONFIG", str(kubeconfig))
+    monkeypatch.setenv("KUBE_CONTEXT", context)
+    calls = []
+    monkeypatch.setattr(runtime.Cluster, "call", lambda *a, **k:
+                        calls.append(a[1:]) or json.dumps({
+                            "contexts": [{"name": context, "context": {"cluster": "aks-shared-monitoring"}}]}))
+    with pytest.raises(ValueError, match="shared AKS"):
+        runtime.Cluster("aks-shared-monitoring", ["aks-shared-monitoring"])
+    assert all(args[:2] == ("config", "view") for args in calls)
+
+
+@pytest.mark.parametrize("protected", ["aks-shared", [""], [None], ["<CLUSTER_NAME>"]])
+def test_invalid_cluster_exclusions_fail_closed(protected):
+    with pytest.raises(ValueError, match="protectedClusterNames"):
+        runtime.Cluster("lab-cluster", protected)
 
 
 @pytest.mark.parametrize("url", ["http://example.com", "https://user:pass@example.com", "https://example.com/?token=x"])

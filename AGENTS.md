@@ -17,19 +17,25 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
   enforce both the `AzureFrontDoor.Backend` NSG restriction and global FDID policy.
 - The internal AKS application-routing Gateway API uses HTTP for this lab.
   HTTPS is explicitly deferred. SQL connections remain encrypted.
-- Deploy only a new isolated environment, never the reference resources below.
-- Use inherited Bicep parameters; keep `msft-lab.bicepparam` and `.lab/` ignored.
+- Deploy only a new isolated environment, never existing shared resources.
+- Use inherited Bicep parameters; keep `local.bicepparam` and `.lab/` ignored.
 - Work on feature branches and merge into `staging` for user testing, not `main`.
 - Do not claim SFI certification from static checks or mark live checks complete
   without deploying and observing their results.
 - When deployment resources or commands change, update the README quickstart and
-  `docs/resources.md` in the same change. Include AKS-managed resources and nested
-  configuration; refresh the inventory's verification date only after live checks.
+  `docs/resources.md` in the same change. Cover the lab resource group, nested
+  configuration, and workloads, but omit the AKS-managed resource group.
+  Refresh the inventory's verification date only after live checks.
+- Use placeholders in tracked documentation and examples. Never commit actual
+  resource names, endpoint hostnames, subscription/tenant/object/client IDs,
+  personal names/emails, developer IPs, or generated environment identifiers.
+  Public Azure API namespaces, built-in role IDs, package names, and documentation
+  URLs are technical constants, not private deployment identifiers.
 
-## Existing Azure resources
+## Protected shared resources
 
-| Component | Resource ID |
-| --- | --- |
-| Azure Front Door | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-sc-api-gateway-msft-lab/providers/Microsoft.Cdn/profiles/afd-api-gateway-msft-lab` |
-| Azure API Management | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-sc-api-gateway-msft-lab/providers/Microsoft.ApiManagement/service/apim-api-gateway-msft-lab` |
-| Azure Kubernetes Service | `/subscriptions/65ae371b-6c46-4e36-8a7b-93efb1f2c2bd/resourceGroups/rg-prometheus-lab-001-msft/providers/Microsoft.ContainerService/managedClusters/aks-prometheus-lab-001-msft` |
+Keep exclusions in the ignored local parameter file:
+`config.deployment.protectedResourceGroupNames` and
+`config.deployment.protectedClusterNames`. Do not put actual shared-resource names
+in tracked code, tests, or documentation. Keep ownership and kubeconfig checks
+enabled independently of these environment-specific exclusions.

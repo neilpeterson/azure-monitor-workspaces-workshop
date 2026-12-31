@@ -45,14 +45,19 @@ def run(command, *, payload=None, env=None, timeout=330):
 
 
 class Cluster:
-    def __init__(self, expected_cluster):
+    def __init__(self, expected_cluster, protected_clusters=()):
+        if not isinstance(protected_clusters, (list, tuple)) or any(
+                not isinstance(name, str) or not name.strip() or "<" in name or ">" in name
+                for name in protected_clusters):
+            raise ValueError("protectedClusterNames must be a list of resolved cluster names")
+        protected_clusters = tuple(name.casefold() for name in protected_clusters)
         self.context = required(os.environ, "KUBE_CONTEXT")
         self.kubeconfig = Path(required(os.environ, "KUBECONFIG")).resolve()
         if not self.kubeconfig.is_file() or self.kubeconfig == Path.home() / ".kube/config":
             raise ValueError("Use a dedicated existing KUBECONFIG, not the shared default")
         if ":" in os.environ["KUBECONFIG"]:
             raise ValueError("KUBECONFIG must name exactly one isolated file")
-        if "aks-prometheus-lab-001-msft" in self.context:
+        if any(name in self.context.casefold() for name in protected_clusters):
             raise ValueError("Refusing to mutate the existing shared AKS cluster")
         contexts = json.loads(self.call("config", "view", "-o", "json", namespaced=False))
         matching = [c for c in contexts.get("contexts", []) if c["name"] == self.context]
@@ -61,7 +66,7 @@ class Cluster:
         cluster_name = matching[0]["context"]["cluster"]
         if cluster_name != expected_cluster:
             raise ValueError("Kubeconfig cluster does not match state.aks.clusterName")
-        if "aks-prometheus-lab-001-msft" in cluster_name:
+        if any(name in cluster_name.casefold() for name in protected_clusters):
             raise ValueError("Refusing to mutate the existing shared AKS cluster")
 
     def call(self, *args, payload=None, namespaced=True):
@@ -87,7 +92,8 @@ class Cluster:
 
 def apply(config, state):
     manifests = render(config, state)
-    cluster = Cluster(required(state["aks"], "clusterName"))
+    cluster = Cluster(required(state["aks"], "clusterName"),
+                      config.get("deployment", {}).get("protectedClusterNames", []))
     cluster.guard_namespace(allow_missing=True)
     cluster.call("apply", "-f", "-", payload=json.dumps(manifests))
     for service in ("catalog", "inventory"):
@@ -136,8 +142,8 @@ def bootstrap(config, state):
     return {"bootstrapped": ["catalog", "inventory"], "permissions": "object-scoped DML; no runtime DDL"}
 
 
-def fault(state, service, error_rate, latency_ms):
-    cluster = Cluster(required(state["aks"], "clusterName"))
+def fault(state, service, error_rate, latency_ms, protected_clusters=()):
+    cluster = Cluster(required(state["aks"], "clusterName"), protected_clusters)
     cluster.guard_namespace()
     cluster.call("set", "env", "deployment/" + service + "-api",
                  f"FAULT_ERROR_RATE={error_rate}", f"FAULT_LATENCY_MS={latency_ms}")
@@ -232,6 +238,7 @@ def main(argv=None):
     try:
         config = json.loads(args.config.read_text())
         state = json.loads(args.state.read_text())
+        protected_clusters = config.get("deployment", {}).get("protectedClusterNames", [])
         if config.get("runtime", {}).get("namespace", NAMESPACE) != NAMESPACE:
             raise ValueError("Only the dedicated inventory namespace is supported")
         if not 0 <= args.error_rate <= 1 or not 0 <= args.latency_ms <= 30000:
@@ -246,9 +253,10 @@ def main(argv=None):
         elif args.command == "bootstrap":
             result = bootstrap(config, state)
         elif args.command == "fault":
-            result = fault(state, args.service, args.error_rate, args.latency_ms)
+            result = fault(state, args.service, args.error_rate, args.latency_ms, protected_clusters)
         elif args.command == "reset":
-            result = {"reset": [fault(state, service, 0, 0) for service in ("catalog", "inventory")]}
+            result = {"reset": [fault(state, service, 0, 0, protected_clusters)
+                                for service in ("catalog", "inventory")]}
         else:
             url = check_url(args.url or required(config.get("runtime", {}), "url"))
             result = smoke(url) if args.command == "smoke" else traffic(url, args.count, args.interval)

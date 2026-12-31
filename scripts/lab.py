@@ -29,7 +29,6 @@ DEPENDENCIES = {
     "health-model": ("monitoring", "aks", "sql", "afd", "apim"),
 }
 OWNER_TAG = "aks-health-model-lab"
-PROTECTED_GROUPS = {"rg-sc-api-gateway-msft-lab", "rg-prometheus-lab-001-msft"}
 PROVIDERS = {
     "monitoring": {"Microsoft.Insights", "Microsoft.OperationalInsights"},
     "network": {"Microsoft.Network", "Microsoft.Insights"},
@@ -144,7 +143,14 @@ def validate_config(config, component="all"):
             uuid.UUID(deployment[name])
         except (ValueError, TypeError) as exc:
             raise LabError(f"deployment.{name} must be a UUID") from exc
-    if deployment["resourceGroupName"].lower() in PROTECTED_GROUPS:
+    for key in ("protectedResourceGroupNames", "protectedClusterNames"):
+        names = deployment.get(key, [])
+        if not isinstance(names, list) or any(
+                not isinstance(name, str) or not name.strip() or "<" in name or ">" in name
+                for name in names):
+            raise LabError(f"deployment.{key} must be a list of resolved resource names")
+    protected_groups = {name.casefold() for name in deployment.get("protectedResourceGroupNames", [])}
+    if deployment["resourceGroupName"].casefold() in protected_groups:
         raise LabError("Refusing to target an existing shared reference resource group")
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,20}", deployment["namePrefix"]):
         raise LabError("namePrefix must be 3-21 lowercase letters/digits/hyphens, starting with a letter")
@@ -457,7 +463,7 @@ def destroy(config, confirmation):
 
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
-    result.add_argument("--params", default="infra/parameters/msft-lab.bicepparam")
+    result.add_argument("--params", default="infra/parameters/local.bicepparam")
     commands = result.add_subparsers(dest="action", required=True)
     for name in ("check", "test", "plan", "images", "bootstrap", "render", "apps", "smoke", "traffic", "reset"):
         commands.add_parser(name)
