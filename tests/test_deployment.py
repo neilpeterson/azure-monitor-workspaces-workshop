@@ -151,14 +151,41 @@ class DeploymentTests(unittest.TestCase):
         assignments = {}
 
         def azure_call(*args):
+            if args[:2] == ("bicep", "build-params"):
+                return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
             for arg in args:
                 if isinstance(arg, str) and arg.startswith("@"):
-                    assignments.update(json.loads(Path(arg[1:]).read_text()))
+                    assignments.update(json.loads(Path(arg[1:]).read_text())["parameters"])
             return "{}"
 
         with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
             lab.deploy_component(configuration(), "lab.bicepparam", "health-model")
         self.assertEqual(assignments["enableHealthModel"], {"value": True})
+
+    def test_deploy_and_what_if_use_one_compiled_parameter_file(self):
+        config = configuration()
+        deps = {"monitoring": {"workspaceResourceId": "/test/workspace"}}
+        for what_if in (False, True):
+            def azure_call(*args):
+                if args[:2] == ("bicep", "build-params"):
+                    return json.dumps({
+                        "parametersJson": json.dumps({"parameters": {"config": {"value": config}}}),
+                        "templateJson": '{"resources": []}',
+                    })
+                self.assertEqual(args[:3], ("deployment", "group", "what-if" if what_if else "create"))
+                index = args.index("--parameters")
+                self.assertEqual(args[index + 2], "--mode")
+                path = Path(args[index + 1][1:])
+                self.assertEqual(json.loads(path.read_text())["parameters"], {
+                    "config": {"value": config}, "dependencies": {"value": deps},
+                })
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+                template = Path(args[args.index("--template-file") + 1])
+                self.assertEqual(json.loads(template.read_text()), {"resources": []})
+                return "{}"
+
+            with self.subTest(what_if=what_if), patch.object(lab, "dependencies", return_value=deps), patch.object(lab, "parameter_binding", return_value=Path("network.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
+                lab.deploy_component(config, "lab.bicepparam", "network", what_if=what_if)
 
     def test_images_require_committed_source(self):
         with patch.object(lab, "require_tools"), patch.object(lab, "run", return_value=" M services/app.py"):

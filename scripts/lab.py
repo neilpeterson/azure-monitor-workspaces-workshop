@@ -279,17 +279,21 @@ def deploy_component(config, params, component, *, what_if=False):
     deps = {} if component == "main" else dependencies(config, component)
     binding = parameter_binding(params, component)
     # Type-check the final inherited parameter assignments before any deployment.
-    az("bicep", "build-params", "--file", binding, "--stdout")
+    compiled = az_json("bicep", "build-params", "--file", binding, "--stdout")
     command = "what-if" if what_if else "create"
     with tempfile.TemporaryDirectory(prefix="workshop-") as temporary:
-        dep_path = Path(temporary) / "dependencies.json"
-        assignments = {"dependencies": {"value": deps}}
+        template_path = Path(temporary) / "template.json"
+        parameter_path = Path(temporary) / "parameters.json"
+        parameters = json.loads(compiled["parametersJson"])
+        assignments = parameters["parameters"]
+        assignments["dependencies"] = {"value": deps}
         if component == "health-model":
             assignments["enableHealthModel"] = {"value": True}
-        write_private(dep_path, json.dumps(assignments))
+        write_private(template_path, compiled["templateJson"])
+        write_private(parameter_path, json.dumps(parameters))
         result = az(
             "deployment", "group", command, *scope(config), "--name", deployment_name(component),
-            "--parameters", binding, f"@{dep_path}", "--mode", "Incremental",
+            "--template-file", template_path, "--parameters", f"@{parameter_path}", "--mode", "Incremental",
         )
     if what_if:
         print(result)
