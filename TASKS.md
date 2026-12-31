@@ -29,7 +29,7 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
 - `make check` compiles the Bicep modules and inherited parameter bindings and
   runs service, runtime, deployment, and two-tier smoke tests locally.
 - Start user testing with [docs/workshop.md](docs/workshop.md). Populate the ignored
-  lab file, provide the required identity/auth configuration and tools, review
+  lab file, provide the required infrastructure identity configuration and tools, review
   costs and controls, then deploy only a new isolated resource group.
 - Live region/quota/policy compatibility, resource provisioning, image builds and
   vulnerability scans, private networking, identities, telemetry, SRE provisioning,
@@ -38,7 +38,7 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
 - Complete organizational control applicability remains unverified; see
   [docs/controls.md](docs/controls.md). No SFI certification is claimed.
 - Health-model code is included as an explicit opt-in follow-on; it is excluded
-  from initial `make deploy`. HTTPS remains deferred.
+  from initial `make deploy`. HTTPS and API caller authentication remain deferred.
 
 The review update records D2-D8 below, adds a shared placeholder parameter file
 and ignored `msft-lab.bicepparam`, and revises compliance and deployment access.
@@ -81,10 +81,10 @@ recommendations are not approval to change the architecture.
 | --- | --- | --- |
 | D1 | ACCEPTED: APIM SKU/topology | Use APIM Developer in external VNet mode. AFD reaches its public gateway over HTTPS, without Private Link. Combine an APIM-subnet NSG allowing gateway traffic only from `AzureFrontDoor.Backend` with a global policy validating the exact `X-Azure-FDID` value. Preserve required platform traffic. |
 | D2 | ACCEPTED: resource scope | Create a new isolated environment. Do not modify or delete the existing resources referenced in `AGENTS.md`. |
-| D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/msft-lab.bicepparam`. Subscription, tenant, region, resource group, prefix, budget, owner, and identity values remain placeholders until supplied. |
+| D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/msft-lab.bicepparam`. Subscription, tenant, region, resource group, prefix, owner, and identity values remain placeholders until supplied. |
 | D4 | ACCEPTED: compliance scope | Read the full applicable SFI/S360 control catalog through authorized Agency/EngHub tools and review Bicep against it. No live S360 posture queries, continuous checking, or compliance-scanner integration. Record source-level coverage, gaps, and exceptions; do not claim runtime certification. |
 | D5 | ACCEPTED: development access | Deploy from the development system with its explicit public IP allowlisted where needed. Internal CI/build agents and their network setup are out of scope. See D9 for consequences. |
-| D6 | ACCEPTED: identity/domain scope | No custom domain, client certificates, or user-managed certificates. Use delegated Entra user access tokens for this API, not GitHub/Azure DevOps PATs. App registration is available. See D10-D11. |
+| D6 | ACCEPTED: identity/domain scope | No custom domain, client certificates, or user-managed certificates. Infrastructure and workload access retain Entra identities. API caller authentication is deferred by D15. See D10-D11. |
 | D7 | ACCEPTED: delivery sequence | First get the app running end to end with basic telemetry. Keep health-model tasks, but implement them only after that milestone is reviewed. |
 | D8 | RESOLVED: Make interface | Prefer `make deploy` and `make deploy-<component>`, with `PARAMS=infra/parameters/msft-lab.bicepparam`. Also support the originally requested `make deploy sql` shorthand with explicit goal dispatch. |
 
@@ -94,10 +94,11 @@ recommendations are not approval to change the architecture.
 | --- | --- | --- |
 | D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. D1's AFD-facing APIM gateway is the explicit public application origin. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
 | D10 | ACCEPTED FOR NOW: private HTTP Gateway API ingress | Use AKS application-routing Gateway API (`approuting-istio`) with an internal load balancer, an HTTP port 80 listener, and an `HTTPRoute` to Inventory. APIM -> gateway -> application traffic is unencrypted; record the lab exception in the control review. Client -> AFD -> APIM remains HTTPS. Investigate HTTPS separately in the TODO / follow-up section. |
-| D11 | ACCEPTED: personal tokens | Use interactive delegated Entra OAuth tokens for a registered API audience/scope, validated by APIM; no client secret or certificate. Configure the permitted tenant/users. Tokens must never enter parameter files, source control, deployment outputs, or diagnostic logs. |
+| D11 | SUPERSEDED FOR NOW by D15: personal tokens | Original design used interactive delegated Entra OAuth tokens validated by APIM. Caller authentication is now deferred; revisit the approach in the authentication follow-up. Never store tokens in parameters, source, outputs, or logs. |
 | D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by deployment wrappers. Share the same environment file for full and component deployments; wrappers map only relevant fields to focused resource modules. |
 | D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, deferred health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
 | D14 | ACCEPTED: SRE Agent deployment only | Add Azure SRE Agent as an independently deployable infrastructure component and part of full deployment. Provision required identities/diagnostics and operator access only; no custom agent logic, connectors, incident triggers, runbooks, or remediation permissions. |
+| D15 | ACCEPTED FOR NOW: anonymous API callers | Remove API caller authentication and app-registration/token requirements for the initial lab. Public AFD allows anonymous stock reads and adjustments. Keep AFD-only NSG/FDID origin restrictions, WAF, shared per-API rate limiting, and all infrastructure/workload Entra controls. Use disposable data only and restore authentication before non-lab use or sensitive data. |
 
 ### Resolved networking topology and ingress
 
@@ -377,24 +378,25 @@ partial-failure behavior.
 - [x] Define Inventory's versioned OpenAPI import and configure the private
   backend, transport per D10, timeouts, and request correlation. Do not assume
   the current FastAPI service validates backend tokens.
-- [ ] Register the API audience/delegated scope and document interactive user token
-  acquisition. Validate issuer, tenant, audience, expiry, and required scope in APIM;
-  reject expired/wrong-audience/unauthorized tokens. No PATs or stored user tokens.
-- [x] Remove the client's bearer token before forwarding to the application,
+- [x] Defer API caller authentication per D15; remove app-registration parameters,
+  APIM JWT validation, and deployment/traffic bearer-token requirements.
+  Track restoration in the authentication TODO below.
+- [x] Strip any caller Authorization/subscription-key headers before forwarding,
   which does not consume it and is reached over private HTTP.
 - [x] Use Azure-provided Front Door/APIM hostnames and platform-managed HTTPS;
   no custom domains, client certificates, or custom certificate provisioning.
-- [x] Add rate limits and diagnostic settings;
+- [x] Add a shared anonymous per-API rate limit and diagnostic settings;
   protect or omit development docs and management-only routes.
 - [x] Implement Front Door HTTPS routing and WAF with an APIM public origin,
   correct host headers, and certificate validation; no AFD -> APIM Private Link.
 - [x] Add a global APIM policy rejecting missing/mismatched `X-Azure-FDID`.
   Obtain the expected profile ID from the AFD resource output, not the request.
   Ensure all API/operation policies inherit it and pair it with the NSG restriction.
-- [x] Choose compatible Front Door/APIM probe methods and routes without exposing
-  business operations anonymously or hiding application failures with caching.
+- [x] Choose compatible Front Door/APIM probe methods and routes, exempting only
+  the exact health probe from rate limiting without hiding failures with caching.
+  Anonymous business access is the explicit D15 exception, not a probe bypass.
 - [x] Disable API caching by default for reliable inventory behavior and signals.
-- [ ] Verify authenticated end-to-end traffic, rejected unauthorized calls,
+- [ ] Verify anonymous end-to-end lab traffic, shared rate limiting,
   rejected direct origin/backend access, and repeatable redeployment.
 - [ ] Test direct APIM calls with a forged matching FDID are blocked by the NSG,
   and requests through a different AFD profile are rejected by the policy.
@@ -412,7 +414,7 @@ cannot be bypassed through an unintended public endpoint.
 - [ ] Verify request/dependency correlation across APIM, Inventory, Catalog, and
   SQL, with distinct service identities and no credentials/request bodies leaked.
 
-**Milestone A exit:** Full deployment and component commands work; authenticated
+**Milestone A exit:** Full deployment and component commands work; anonymous lab
 requests traverse the full application path; tests, source-level control review,
 basic telemetry, the deployment-only SRE Agent component, and recovery/cleanup
 instructions are in place. The health model is not a prerequisite for accepting
@@ -527,7 +529,7 @@ unreviewable controls, unresolved findings, and lab exceptions are explicit.
   deployment-only SRE Agent. Do not imply SRE integrations already exist.
 - [x] Document prerequisites, architecture, expected costs/deployment times,
   permissions, configuration, full deployment, and each component command.
-- [x] Provide a bounded, authenticated traffic generator for stock reads and
+- [x] Provide a bounded, anonymous lab traffic generator for stock reads and
   adjustments, with deterministic data preparation and no accidental overselling.
 - [x] Add exercises for healthy baseline, Catalog errors/latency, Inventory
   errors/latency, and isolated database connectivity failure. API behavior and
@@ -586,8 +588,9 @@ existing prerequisites, not pretending it has no dependencies.
   manifests, and both application tiers retain their separate images/pods.
 - [ ] `make deploy` works from the documented execution environment; every
   requested component command updates only its intended scope.
-- [ ] Authenticated traffic traverses Front Door and APIM to the APIs and SQL;
-  unintended bypass paths are blocked.
+- [ ] Anonymous lab traffic traverses Front Door and APIM to the APIs and SQL;
+  direct origin/backend bypass paths are blocked. Caller authentication is D15's
+  explicit temporary exception.
 - [ ] Shared inherited configuration works for full and independent deployments;
   lab values/generated files are ignored and placeholders cannot be deployed.
 - [ ] Basic correlated telemetry, app-level failures/recovery, relevant tests,
@@ -607,6 +610,28 @@ existing prerequisites, not pretending it has no dependencies.
 - [ ] After Milestone A review, deploy the health model and demonstrate healthy,
   degraded, unhealthy, and recovered behavior appropriate to each operation.
 - [ ] Complete model exercises, signal/rollup documentation, and model cleanup.
+
+## TODO / follow-up: restore API caller authentication
+
+Caller authentication is intentionally deferred by D15. Anyone reaching public
+Front Door can read and adjust stock. NSG/FDID checks protect the origin, not
+caller identity; WAF and rate limiting do not replace authentication.
+
+- [ ] Choose and approve caller authentication before non-lab use or sensitive
+  data: delegated Entra user tokens for personal identity, or evaluate an
+  API-scoped subscription key if shared-secret access is sufficient.
+- [ ] If using Entra, register the API audience/delegated scope, choose an approved
+  interactive client, and document consent and token acquisition. Validate issuer,
+  tenant, audience, expiry, scope, and permitted users without accepting ARM tokens.
+- [ ] Restore required configuration and fail-closed APIM validation while
+  preserving AFD NSG/FDID checks, header stripping, and the exact health probe.
+- [ ] Update deployment preflight, smoke/traffic tooling, and rate limiting for
+  the selected identity mechanism. Keep credentials out of parameters, source,
+  deployment outputs, request URLs, and logs.
+- [ ] Test missing/invalid/expired/wrong-audience/wrong-user credentials, allowed
+  calls, token-free health probes, and blocked direct-origin/backend bypasses.
+- [ ] Update README, workshop instructions, control exceptions, and acceptance
+  checks; record live evidence before closing this follow-up.
 
 ## TODO / follow-up: HTTPS for private AKS ingress
 

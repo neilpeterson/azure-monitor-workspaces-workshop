@@ -7,8 +7,6 @@ type WorkshopConfig = {
     resourceGroupName: string
     namePrefix: string
     environmentName: string
-    monthlyBudgetAmount: string
-    budgetCurrency: string
   }
   tags: {
     *: string
@@ -41,12 +39,6 @@ type WorkshopConfig = {
     displayName: string
     objectId: string
     principalType: 'User' | 'Group' | 'Application'
-  }
-  auth: {
-    apiAudience: string
-    delegatedScope: string
-    publicClientAppId: string
-    allowedUserObjectIds: string[]
   }
   apim: {
     skuName: 'Developer'

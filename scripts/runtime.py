@@ -15,7 +15,7 @@ Kubernetes actions additionally require state.aks.clusterName matching the
 isolated kubeconfig cluster. config.runtime.namespace defaults to inventory
 and no other namespace is permitted. Bootstrap needs only the SQL server,
 database names and client IDs, Python 3.10+, ODBC 18 and az login as SQL admin.
-Smoke/traffic use --url or config.runtime.url, and LAB_BEARER_TOKEN if set.
+Smoke/traffic use --url or config.runtime.url without caller credentials.
 The standalone render/control CLI uses the Python 3.9+ standard library.
 """
 
@@ -147,14 +147,11 @@ def fault(state, service, error_rate, latency_ms):
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Never forward a bearer token to another origin.
         raise ValueError("HTTP redirects are not allowed")
 
 
-def request(url, path, token, payload=None, timeout=30):
+def request(url, path, payload=None, timeout=30):
     headers = {"Accept": "application/json"}
-    if token:
-        headers["Authorization"] = "Bearer " + token
     body = None
     if payload is not None:
         headers["Content-Type"] = "application/json"
@@ -183,33 +180,33 @@ def check_url(url):
     raise ValueError("Use HTTPS, or HTTP to a private/loopback IP for lab validation")
 
 
-def smoke(url, token):
+def smoke(url):
     # Probes are deliberately absent from the public OpenAPI/APIM contract.
     for path in ("/stock", "/stock/SKU-1001"):
-        status, _ = request(url, path, token)
+        status, _ = request(url, path)
         if status != 200:
             raise RuntimeError(f"Smoke GET {path} returned {status}, expected 200")
     path = "/stock/SKU-1001/adjustments"
-    status, received = request(url, path, token, {"delta": 1, "reason": "runtime smoke receive"})
+    status, received = request(url, path, {"delta": 1, "reason": "runtime smoke receive"})
     if status != 201 or received.get("delta") != 1:
         raise RuntimeError(f"Smoke adjustment returned {status}, expected 201")
-    status, issued = request(url, path, token, {"delta": -1, "reason": "runtime smoke restore"})
+    status, issued = request(url, path, {"delta": -1, "reason": "runtime smoke restore"})
     if status != 201 or issued.get("on_hand_after") != received["on_hand_after"] - 1:
         raise RuntimeError("Smoke compensating adjustment failed; check SKU-1001 stock")
     return {"smoke": "passed", "stockRestored": True}
 
 
-def traffic(url, token, count, interval):
+def traffic(url, count, interval):
     statuses = {}
     for index in range(count):
-        status, _ = request(url, "/stock/SKU-1001", token)
+        status, _ = request(url, "/stock/SKU-1001")
         statuses[str(status)] = statuses.get(str(status), 0) + 1
         path = "/stock/SKU-1001/adjustments"
-        status, _ = request(url, path, token, {"delta": 1, "reason": "runtime traffic receive"})
+        status, _ = request(url, path, {"delta": 1, "reason": "runtime traffic receive"})
         key = "adjustment:" + str(status)
         statuses[key] = statuses.get(key, 0) + 1
         if status == 201:
-            restored, _ = request(url, path, token, {"delta": -1, "reason": "runtime traffic restore"})
+            restored, _ = request(url, path, {"delta": -1, "reason": "runtime traffic restore"})
             key = "adjustment:" + str(restored)
             statuses[key] = statuses.get(key, 0) + 1
             if restored != 201:
@@ -254,8 +251,7 @@ def main(argv=None):
             result = {"reset": [fault(state, service, 0, 0) for service in ("catalog", "inventory")]}
         else:
             url = check_url(args.url or required(config.get("runtime", {}), "url"))
-            token = os.getenv("LAB_BEARER_TOKEN", "")
-            result = smoke(url, token) if args.command == "smoke" else traffic(url, token, args.count, args.interval)
+            result = smoke(url) if args.command == "smoke" else traffic(url, args.count, args.interval)
         print(json.dumps(result, indent=2))
         return 0
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:

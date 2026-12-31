@@ -30,7 +30,6 @@ def configuration():
         },
         "aks": {"adminGroupObjectIds": ["33333333-3333-3333-3333-333333333333"], "kubernetesVersion": "1.34"},
         "sqlAdmin": {"displayName": "admin", "objectId": "33333333-3333-3333-3333-333333333333", "principalType": "User"},
-        "auth": {"apiAudience": "<NOT_CONFIGURED>", "delegatedScope": "<NOT_CONFIGURED>", "allowedUserObjectIds": ["33333333-3333-3333-3333-333333333333"]},
         "healthModel": {"location": "eastus2"},
         "apim": {"publisherName": "Lab", "publisherEmail": "lab@example.com", "backendTransport": "http"},
         "sreAgent": {"name": "lab-sre", "location": "eastus2", "operatorObjectId": "33333333-3333-3333-3333-333333333333", "modelProvider": "MicrosoftFoundry"},
@@ -38,10 +37,14 @@ def configuration():
 
 
 class DeploymentTests(unittest.TestCase):
-    def test_independent_component_does_not_require_unrelated_auth(self):
-        lab.validate_config(configuration(), "sql")
-        with self.assertRaisesRegex(lab.LabError, "auth.apiAudience"):
-            lab.validate_config(configuration(), "apim")
+    def test_full_and_component_deployments_do_not_require_api_auth(self):
+        for component in ("all", "sql", "apim"):
+            with self.subTest(component=component):
+                lab.validate_config(configuration(), component)
+
+    def test_runtime_preflight_does_not_require_a_bearer_token(self):
+        with patch.dict(lab.os.environ, {}, clear=True), patch.object(lab, "require_tools"), patch.object(lab, "run"):
+            lab.runtime_preflight()
 
     def test_placeholders_fail_before_subscription_access(self):
         config = configuration()

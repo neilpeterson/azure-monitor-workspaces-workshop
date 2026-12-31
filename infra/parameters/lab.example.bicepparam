@@ -31,12 +31,6 @@ param config = {
     objectId: '<SQL_ENTRA_ADMIN_OBJECT_ID>'
     principalType: 'User'
   }
-  auth: {
-    apiAudience: '<API_AUDIENCE>'
-    delegatedScope: '<DELEGATED_SCOPE_NAME>'
-    publicClientAppId: '<PUBLIC_CLIENT_APP_ID>'
-    allowedUserObjectIds: ['<ALLOWED_USER_OBJECT_ID>']
-  }
   apim: {
     ...base.config.apim
     publisherName: '<PUBLISHER_NAME>'

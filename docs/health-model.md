@@ -3,7 +3,7 @@
 ## Delivery gate
 
 Deploy basic monitoring with the initial application. **Do not include the health
-model in the initial/full deployment.** Review Milestone A (authenticated
+model in the initial/full deployment.** Review Milestone A (anonymous lab
 end-to-end requests, traces, database access, failure recovery) before explicitly
 opting into the separate health-model deployment. The public entry point is
 `infra/health-model/main.bicep`; its `enableHealthModel` defaults to `false`, which
@@ -179,8 +179,8 @@ complete window, inspect source queries, and verify both operation and root stat
 
 Platform Resource Health is not a probe of APIM policies, AKS pods, Entra login,
 or SQL permissions. Front Door origin probes must exercise the configured APIM
-probe path without depending on Catalog; they are not full authenticated client
-transactions. Run authenticated end-to-end smoke/traffic as well. If failed
+probe path without depending on Catalog; they are not full business transactions.
+Run anonymous end-to-end lab smoke/traffic as well. If failed
 requests never reach Inventory, operation coverage degrades while ingress and
 platform evidence aid diagnosis; do not claim comprehensive synthetic monitoring.
 

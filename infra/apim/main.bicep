@@ -10,12 +10,6 @@ param publisherName string
 @maxLength(36)
 @description('AFD properties.frontDoorId UUID, NOT its ARM resource ID.')
 param frontDoorId string
-param tenantId string
-@description('Audience of delegated v2 access tokens for the registered API.')
-param audience string
-param delegatedScope string
-@minLength(1)
-param allowedUserObjectIds string[]
 @description('Reserved private IPv4 address of the Inventory Gateway API internal load balancer. Private HTTP is an approved lab exception.')
 param gatewayPrivateIp string
 param workspaceResourceId string
@@ -32,9 +26,7 @@ param rateLimitCalls int = 60
 @maxValue(300)
 param rateLimitRenewalSeconds int = 60
 
-var userClaims = join(map(allowedUserObjectIds, id => '<value>${id}</value>'), '')
-var policyWithIdentity = replace(replace(replace(replace(loadTextContent('global-policy.xml'), '__FRONT_DOOR_ID__', frontDoorId), '__TENANT_ID__', tenantId), '__AUDIENCE__', audience), '__DELEGATED_SCOPE__', delegatedScope)
-var globalPolicy = replace(replace(replace(policyWithIdentity, '__ALLOWED_USERS__', userClaims), '__RATE_CALLS__', string(rateLimitCalls)), '__RATE_SECONDS__', string(rateLimitRenewalSeconds))
+var globalPolicy = replace(replace(replace(loadTextContent('global-policy.xml'), '__FRONT_DOOR_ID__', frontDoorId), '__RATE_CALLS__', string(rateLimitCalls)), '__RATE_SECONDS__', string(rateLimitRenewalSeconds))
 
 resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   name: name

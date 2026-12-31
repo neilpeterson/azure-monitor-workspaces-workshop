@@ -22,21 +22,19 @@ probes use HTTPS; origin certificate-name checks are enabled. Routes expose only
 APIM also sends Cache-Control: no-store. There are no custom certificates,
 custom domains, Private Link origins, or application caching policies.
 
-Configure an existing single-tenant API app registration to issue v2 delegated
-access tokens. Supply the token's actual audience, a bare delegated scope name
-(for example access_as_user, not the entire scope URI), and a nonempty list of
-permitted user object IDs. Use interactive Entra delegated tokens, never PATs,
-application-only tokens, client secrets, or tokens in query strings. No app
-registration is created by these ARM modules.
+Caller authentication is intentionally deferred for this lab. No app registration,
+JWT validation, or subscription key is required. Anyone reaching public AFD can
+read or modify stock; use disposable lab data only. Restoring caller authentication
+is a TODO in TASKS.md before non-lab use or sensitive data.
 
-The global APIM policy checks the exact FDID first. Its only JWT bypass requires
-both the specific edge-health API and probe operation identifiers. All other
-operations require a signed, unexpired token with exact tenant/issuer/audience,
-the delegated scp claim, and a permitted oid. Authorization is removed before
-private HTTP forwarding. Per-user rate limiting returns 429; Developer-tier rate
-limits are approximate, not billing-grade quotas.
+The global APIM policy checks the exact FDID first. Business operations share a
+per-API rate limit (default 60 requests/minute), returning 429 when exhausted.
+Only the exact edge-health API and probe operation bypass this limit.
+Developer-tier rate limits are approximate, not billing-grade quotas or caller
+access control. Authorization and subscription-key headers are still removed
+before private HTTP forwarding if a caller happens to send them.
 
-The one unauthenticated health operation is GET /edge-health. After the same FDID
+The health operation is GET /edge-health. After the same FDID
 check, it rewrites to Inventory /readyz and returns only Healthy/Unhealthy with
 the backend status preserved. It does not expose stock, Catalog, docs, fault
 controls, or management operations. Inventory readiness excludes Catalog by
@@ -56,8 +54,9 @@ headers are selected for APIM logging. Connection strings are secure inputs,
 never outputs. AFD access/WAF logs include URLs: callers must never put tokens,
 passwords, or other secrets in paths/query strings.
 
-Offline tests and compilation do not prove live NSG isolation, token rejection,
+Offline tests and compilation do not prove live NSG isolation,
 origin health, WAF compatibility, or telemetry ingestion. After authorized
 deployment, test matching/mismatched/missing FDID, direct-origin calls with a
-forged FDID, unauthenticated/expired/wrong-audience/wrong-user/app-only tokens,
-stock reads and writes, /docs rejection, and readiness failures independently.
+forged FDID, anonymous stock reads and writes, shared rate limiting, /docs
+rejection, and readiness failures independently. Token rejection tests are
+deferred until caller authentication is restored.

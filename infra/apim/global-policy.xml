@@ -9,21 +9,7 @@
     </choose>
     <choose>
       <when condition='@(context.Api.Id != "edge-health" || context.Operation.Id != "probe")'>
-        <validate-jwt header-name="Authorization" require-scheme="Bearer" require-expiration-time="true" require-signed-tokens="true" clock-skew="30" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized" output-token-variable-name="userJwt">
-          <openid-config url="https://login.microsoftonline.com/__TENANT_ID__/v2.0/.well-known/openid-configuration" />
-          <audiences>
-            <audience>__AUDIENCE__</audience>
-          </audiences>
-          <issuers>
-            <issuer>https://login.microsoftonline.com/__TENANT_ID__/v2.0</issuer>
-          </issuers>
-          <required-claims>
-            <claim name="tid" match="all"><value>__TENANT_ID__</value></claim>
-            <claim name="scp" match="any" separator=" "><value>__DELEGATED_SCOPE__</value></claim>
-            <claim name="oid" match="any">__ALLOWED_USERS__</claim>
-          </required-claims>
-        </validate-jwt>
-        <rate-limit-by-key calls="__RATE_CALLS__" renewal-period="__RATE_SECONDS__" counter-key='@(((Jwt)context.Variables["userJwt"]).Claims.GetValueOrDefault("oid", ""))' />
+        <rate-limit-by-key calls="__RATE_CALLS__" renewal-period="__RATE_SECONDS__" counter-key='@("anonymous:" + context.Api.Id)' />
       </when>
     </choose>
     <set-header name="Authorization" exists-action="delete" />
