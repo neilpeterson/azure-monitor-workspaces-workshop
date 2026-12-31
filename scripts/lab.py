@@ -11,9 +11,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import uuid
-import time
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("monitoring", "network", "acr", "aks", "sql", "afd", "apim", "sre-agent")
@@ -46,11 +46,11 @@ class LabError(Exception):
     pass
 
 
-def run(args, *, timeout=7200, env=None):
+def run(args, *, timeout=7200, env=None, input_text=None):
     try:
         result = subprocess.run(
             [str(a) for a in args], cwd=ROOT, text=True, capture_output=True,
-            check=False, timeout=timeout, env=env,
+            check=False, timeout=timeout, env=env, input=input_text,
         )
     except FileNotFoundError as exc:
         raise LabError(f"Missing tool: {args[0]}") from exc
@@ -171,7 +171,7 @@ def validate_config(config, component="all"):
             network = config["network"]
             vnet = ipaddress.ip_network(network["vnetAddressPrefix"])
             subnets = [ipaddress.ip_network(network[key]) for key in
-                       ("aksSubnetPrefix", "apimSubnetPrefix", "privateEndpointSubnetPrefix")]
+                       ("aksSubnetPrefix", "apimSubnetPrefix", "privateEndpointSubnetPrefix", "buildSubnetPrefix")]
             for index, subnet in enumerate(subnets):
                 if not subnet.subnet_of(vnet) or any(subnet.overlaps(other) for other in subnets[index + 1:]):
                     raise ValueError("subnets must be disjoint and inside the VNet")
@@ -330,8 +330,7 @@ def require_tools(*tools):
 
 
 def runtime_preflight():
-    require_tools("docker", "trivy", "kubectl", "kubelogin")
-    run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
+    require_tools("trivy", "kubectl", "kubelogin")
     if sys.version_info < (3, 10):
         raise LabError("Activate the documented Python 3.12+ virtual environment for bootstrap")
     run([sys.executable, "-c",
@@ -346,55 +345,72 @@ def lab_directory(config):
 
 
 def build_images(config, registry):
-    require_tools("docker", "trivy")
-    run(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=30)
+    require_tools("trivy")
     if run(["git", "status", "--porcelain", "--untracked-files=normal"]).strip():
         raise LabError("Commit source changes before building immutable commit-tagged images")
     commit = run(["git", "rev-parse", "HEAD"]).strip()
     name = registry["registryName"]
     server = registry["loginServer"]
-    az("acr", "login", "--name", name, "--subscription", config["deployment"]["subscriptionId"])
+    pool = registry.get("buildAgentPoolName")
+    if not pool:
+        raise LabError("Redeploy network and acr to provision the private ACR build agent pool")
+    subscription = config["deployment"]["subscriptionId"]
+    pool_args = ("--registry", name, "--name", pool, "--subscription", subscription)
     images = {}
-    for service in ("catalog", "inventory"):
-        repository = f"{service}-api"
-        image = f"{server}/{repository}:{commit}"
-        existing = az_json("acr", "repository", "list", "--name", name,
-                           "--subscription", config["deployment"]["subscriptionId"])
-        tags = []
-        if repository in existing:
-            tags = az_json("acr", "repository", "show-tags", "--name", name,
-                           "--repository", repository, "--subscription", config["deployment"]["subscriptionId"])
-        if commit not in tags:
-            print(f"Building {service} image for linux/amd64")
-            run(["docker", "build", "--platform", "linux/amd64", "--file",
-                 ROOT / f"services/{service}/Dockerfile", "--tag", image, ROOT / "services"])
-            run(["trivy", "image", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
-                 "--exit-code", "1", image], timeout=900)
-            # A bounded retry handles transient upload/RBAC propagation failures.
-            for attempt in range(3):
-                try:
-                    run(["docker", "push", image])
-                    break
-                except LabError:
-                    if attempt == 2:
-                        raise
-                    time.sleep(10 * (attempt + 1))
-        else:
-            run(["docker", "pull", image])
-            run(["trivy", "image", "--scanners", "vuln", "--severity", "HIGH,CRITICAL",
-                 "--exit-code", "1", image], timeout=900)
-        metadata = az_json(
-            "acr", "repository", "show", "--name", name, "--image", f"{repository}:{commit}",
-            "--subscription", config["deployment"]["subscriptionId"],
-        )
-        digest = metadata["digest"]
-        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
-            raise LabError(f"Registry returned an invalid image digest for {service}")
-        az("acr", "repository", "update", "--name", name, "--image", f"{repository}:{commit}",
-           "--write-enabled", "false", "--subscription", config["deployment"]["subscriptionId"])
-        images[service] = f"{server}/{repository}@{digest}"
+    pool_started = False
+    with tempfile.TemporaryDirectory(prefix="lab-acr-") as temporary:
+        directory = Path(temporary)
+        context = directory / "source"
+        env = {key: value for key, value in os.environ.items()
+               if key not in {"TRIVY_USERNAME", "TRIVY_PASSWORD", "TRIVY_REGISTRY_TOKEN"}}
+        env["DOCKER_CONFIG"] = str(directory / "registry-auth")
+        try:
+            existing = az_json("acr", "repository", "list", "--name", name, "--subscription", subscription)
+            for service in ("catalog", "inventory"):
+                repository = f"{service}-api"
+                tag = f"{repository}:{commit}"
+                tags = az_json("acr", "repository", "show-tags", "--name", name,
+                               "--repository", repository, "--subscription", subscription) if repository in existing else []
+                if commit not in tags:
+                    if not pool_started:
+                        if az_json("acr", "agentpool", "show", *pool_args)["count"] != 0:
+                            raise LabError("Build pool is already active; finish the existing build before retrying")
+                        # Export only committed service sources; never upload ignored local files.
+                        archive = directory / "source.tar"
+                        run(["git", "archive", "--format=tar", "--output", archive, f"{commit}:services"])
+                        context.mkdir()
+                        with tarfile.open(archive) as source:
+                            source.extractall(context, filter="data")
+                        pool_started = True
+                        az("acr", "agentpool", "update", *pool_args, "--count", "1")
+                    print(f"Building {service} remotely with ACR Tasks for linux/amd64")
+                    az("acr", "build", "--registry", name, "--subscription", subscription,
+                       "--agent-pool", pool, "--platform", "linux/amd64",
+                       "--file", f"{service}/Dockerfile", "--image", tag, "--timeout", "3600", context)
+                metadata = az_json("acr", "repository", "show", "--name", name, "--image", tag,
+                                   "--subscription", subscription)
+                digest = metadata["digest"]
+                if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+                    raise LabError(f"Registry returned an invalid image digest for {service}")
+                image = f"{server}/{repository}@{digest}"
+                token = az_json("acr", "login", "--name", name, "--subscription", subscription,
+                                "--expose-token")["accessToken"]
+                run(["trivy", "registry", "login", "--username", "00000000-0000-0000-0000-000000000000",
+                     "--password-stdin", server], env=env, input_text=token, timeout=60)
+                report = lab_directory(config) / f"{service}-scan.txt"
+                report.parent.mkdir(parents=True, exist_ok=True)
+                print(f"Scanning {image}; report: {report}")
+                run(["trivy", "image", "--image-src", "remote", "--scanners", "vuln",
+                     "--severity", "HIGH,CRITICAL", "--exit-code", "1", "--output", report, image],
+                    env=env, timeout=900)
+                az("acr", "repository", "update", "--name", name, "--image", tag,
+                   "--write-enabled", "false", "--subscription", subscription)
+                images[service] = image
+        finally:
+            if pool_started:
+                az("acr", "agentpool", "update", *pool_args, "--count", "0")
     write_private(lab_directory(config) / "images.json", json.dumps(images))
-    print("Published both images; immutable digest references saved locally.")
+    print("Both ACR images passed scanning; immutable digest references saved locally.")
     return images
 
 

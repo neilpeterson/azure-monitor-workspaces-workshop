@@ -6,6 +6,7 @@ param name string
 param location string
 param privateEndpointSubnetResourceId string
 param privateDnsZoneResourceId string
+param buildSubnetResourceId string
 @description('Single developer public IPv4 address without CIDR suffix. The launcher must reject broad/invalid values.')
 @minLength(7)
 @maxLength(15)
@@ -61,6 +62,32 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
   }
 }
 
+resource buildPool 'Microsoft.ContainerRegistry/registries/agentPools@2025-03-01-preview' = {
+  parent: registry
+  name: 'build'
+  location: location
+  tags: tags
+  properties: {
+    count: 0
+    os: 'Linux'
+    tier: 'S1'
+    virtualNetworkSubnetResourceId: buildSubnetResourceId
+  }
+  dependsOn: [
+    privateDns
+  ]
+}
+
+resource developerTasks 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(registry.id, developerPrincipalId, 'ContainerRegistryTasksContributor')
+  scope: registry
+  properties: {
+    principalId: developerPrincipalId
+    principalType: developerPrincipalType
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'fb382eab-e894-4461-af04-94435c366c3f')
+  }
+}
+
 resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = {
   parent: privateEndpoint
   name: 'default'
@@ -87,3 +114,4 @@ output resourceId string = registry.id
 output name string = registry.name
 output loginServer string = registry.properties.loginServer
 output privateEndpointResourceId string = privateEndpoint.id
+output buildAgentPoolName string = buildPool.name

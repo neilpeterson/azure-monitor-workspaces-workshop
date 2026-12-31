@@ -5,7 +5,9 @@
 | Parameters rejected | Fill the reported field in ignored lab parameters; preserve nested properties using `...base.config.<section>`. Bicep must be 0.44.1+. |
 | Component dependency missing | Deploy the named prerequisite or inspect its `workshop-<component>` deployment status; do not copy old resource IDs between environments. |
 | AKS API inaccessible | Check the development host's real public NAT/VPN IPv4 against the configured `/32`, tenant/RBAC, and kubelogin. The public API allowlist does not expose application ingress. |
-| ACR push fails | Check developer IP rule, Entra push role, local Docker login and daemon. Private ACR access from AKS does not grant workstation access. |
+| ACR build fails | Check scoped ACR Tasks permissions, preview pool region/quota, private DNS, build subnet egress/NAT, and ACR run logs. Redeploy network and ACR for older labs. Do not open the registry firewall to bypass failures. |
+| Build pool already active | Inspect current ACR runs. After interrupted work has finished, use `az acr agentpool update --registry <registry> --name build --count 0 --subscription <subscription>`. Do not stop another active build. |
+| Image scan fails | Check `.lab/<environment-id>/<service>-scan.txt`, developer `/32`, registry access, and Trivy database connectivity. HIGH/CRITICAL findings block deployment even though the image was pushed. Docker is not required. |
 | ImagePullBackOff | Check immutable reference, kubelet pull role propagation, private DNS, and ACR private endpoint. |
 | SQL bootstrap fails | Sign in as the explicitly configured SQL Entra admin; verify workstation firewall rule and TLS/ODBC prerequisites. Azure resource Contributor is not a SQL database permission. |
 | Runtime SQL authentication fails | Verify service account subject/namespace, pod workload identity label, client ID, tenant, OIDC issuer, and contained database user mapping. |

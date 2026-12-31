@@ -24,6 +24,7 @@ param config = {
     aksSubnetPrefix: '10.42.0.0/22'
     apimSubnetPrefix: '10.42.4.0/24'
     privateEndpointSubnetPrefix: '10.42.5.0/24'
+    buildSubnetPrefix: '10.42.6.0/24'
     ingressIpAddress: '10.42.0.20'
     sqlPrivateEndpointIpAddress: '10.42.5.10'
     serviceCidr: '10.43.0.0/16'

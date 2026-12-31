@@ -25,6 +25,7 @@ def configuration():
         "network": {
             "vnetAddressPrefix": "10.42.0.0/16", "aksSubnetPrefix": "10.42.0.0/22",
             "apimSubnetPrefix": "10.42.4.0/24", "privateEndpointSubnetPrefix": "10.42.5.0/24",
+            "buildSubnetPrefix": "10.42.6.0/24",
             "ingressIpAddress": "10.42.0.20", "serviceCidr": "10.43.0.0/16",
             "podCidr": "10.44.0.0/16",
         },
@@ -43,8 +44,10 @@ class DeploymentTests(unittest.TestCase):
                 lab.validate_config(configuration(), component)
 
     def test_runtime_preflight_does_not_require_a_bearer_token(self):
-        with patch.dict(lab.os.environ, {}, clear=True), patch.object(lab, "require_tools"), patch.object(lab, "run"):
+        with patch.dict(lab.os.environ, {}, clear=True), patch.object(lab, "require_tools") as tools, patch.object(lab, "run") as run:
             lab.runtime_preflight()
+            tools.assert_called_once_with("trivy", "kubectl", "kubelogin")
+            self.assertFalse(any(call.args[0][0] == "docker" for call in run.call_args_list))
 
     def test_placeholders_fail_before_subscription_access(self):
         config = configuration()
@@ -158,7 +161,7 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(assignments["enableHealthModel"], {"value": True})
 
     def test_images_require_committed_source(self):
-        with patch.object(lab, "require_tools"), patch.object(lab, "run", side_effect=["1", " M services/app.py"]):
+        with patch.object(lab, "require_tools"), patch.object(lab, "run", return_value=" M services/app.py"):
             with self.assertRaisesRegex(lab.LabError, "Commit source"):
                 lab.build_images(configuration(), {})
 

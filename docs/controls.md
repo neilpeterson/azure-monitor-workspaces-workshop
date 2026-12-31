@@ -16,7 +16,7 @@ No live compliance service is queried by the deployment tooling.
 | Runtime identity | Entra workload identity per API, separate SQL databases, no passwords | Test cross-database denial and identity token renewal |
 | Schema initialization | Explicit privileged bootstrap; runtime data access only | Confirm service principals have no DDL rights |
 | Workload isolation | Non-root pods, resource limits, read-only root, seccomp, dropped capabilities, network policies | Inspect admission, actual routing, and outbound dependencies |
-| Images | Separate immutable image references and identity-based registry access | Build and scan the final images before testing/deployment |
+| Images | Remote `az acr build` on a private VNet-connected managed pool; developer-only public registry access retained; local Docker-free Trivy scan gates exact deployment digests | Build/push precedes scanning; failed images remain private but are not selected for deployment. Verify pool preview/permissions, private DNS, egress/NAT costs, scale-down, and final scan results |
 | Telemetry | Scoped diagnostics and distinct service names; no request bodies or bearer tokens recorded intentionally | Inspect real emitted telemetry and retention |
 | Agent access | SRE Agent infrastructure only, no workload connectors/remediation rights | Verify actual service defaults, permissions, availability and cost |
 | Resource ownership | New resource group with matching workshop/environment tags | Confirm all deployment targets before running commands |

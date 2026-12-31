@@ -10,6 +10,7 @@ module acr '../acr/main.bicep' = {
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     privateEndpointSubnetResourceId: dependencies.network.privateEndpointSubnetId
     privateDnsZoneResourceId: dependencies.network.acrPrivateDnsZoneResourceId
+    buildSubnetResourceId: dependencies.network.buildSubnetId
     developerIpAddress: split(config.developerAccess.publicIpv4Cidr, '/')[0]
     developerPrincipalId: config.developerAccess.principalObjectId
     tags: union(config.tags, {
@@ -24,4 +25,5 @@ output result object = {
   registryName: acr.outputs.name
   loginServer: acr.outputs.loginServer
   privateEndpointResourceId: acr.outputs.privateEndpointResourceId
+  buildAgentPoolName: acr.outputs.buildAgentPoolName
 }
