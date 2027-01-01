@@ -298,10 +298,25 @@ func podQuery(template string, clusterId string, namespace string, service strin
 func sqlQuery(template string, appIdJson string, role string) string =>
   replace(replace(template, '__ROLE_JSON__', string([role])), '__APP_ID_JSON__', appIdJson)
 
-// Only the operations measure user requests. An overall 5XX signal on Front Door or APIM would count
-// failed adjustments and bypass the Limited impact of Adjust stock.
+// Front Door carries the public read test, and AKS the read errors, rather than an overall 5XX
+// signal. Failed adjustments must reach the root only through Adjust stock and its Limited impact.
 var logSignals = {
-  'front-door': []
+  'front-door': tuning.syntheticReadEnabled
+    ? [
+        union(queryDefaults, {
+          name: 'synthetic-read-errors'
+          queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
+          dataUnit: 'Percent'
+          evaluationRules: errorRules
+        })
+        union(queryDefaults, {
+          name: 'synthetic-read-coverage'
+          queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
+          dataUnit: 'Count'
+          evaluationRules: coverageRules
+        })
+      ]
+    : []
   apim: []
   aks: [
     union(queryDefaults, {
@@ -310,39 +325,19 @@ var logSignals = {
       dataUnit: 'Count'
       evaluationRules: podRules
     })
+    union(queryDefaults, {
+      name: 'read-server-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+    union(queryDefaults, {
+      name: 'read-latency-p95'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', latencyP95)
+      dataUnit: 'MilliSeconds'
+      evaluationRules: latencyRules
+    })
   ]
-  'stock-read': concat(
-    [
-      union(queryDefaults, {
-        name: 'server-errors'
-        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', errorPercent)
-        dataUnit: 'Percent'
-        evaluationRules: errorRules
-      })
-      union(queryDefaults, {
-        name: 'latency-p95'
-        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', latencyP95)
-        dataUnit: 'MilliSeconds'
-        evaluationRules: latencyRules
-      })
-    ],
-    tuning.syntheticReadEnabled
-      ? [
-          union(queryDefaults, {
-            name: 'synthetic-read-errors'
-            queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
-            dataUnit: 'Percent'
-            evaluationRules: errorRules
-          })
-          union(queryDefaults, {
-            name: 'synthetic-read-coverage'
-            queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
-            dataUnit: 'Count'
-            evaluationRules: coverageRules
-          })
-        ]
-      : []
-  )
   'inventory-sql': [
     union(queryDefaults, {
       name: 'sql-client-failures'

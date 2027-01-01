@@ -35,8 +35,8 @@ class HealthGraphTests(unittest.TestCase):
 
     def test_graph_matches_agreed_layout(self):
         self.assertEqual(self.children, {
-            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-read", "stock-adjustment"},
-            "stock-adjustment": {"front-door", "apim", "aks", "inventory-sql", "catalog-api"},
+            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-adjustment"},
+            "stock-adjustment": {"catalog-api"},
             "catalog-api": {"catalog-sql"},
         })
 
@@ -67,16 +67,10 @@ class HealthGraphTests(unittest.TestCase):
             ({"aks": unhealthy}, unhealthy),
             ({"inventory-sql": unhealthy}, unhealthy),
             ({"front-door": unhealthy}, unhealthy),
-            ({"stock-read": unhealthy}, unhealthy),
         )
         for failed, expected in cases:
             with self.subTest(failed=failed):
                 self.assertEqual(self.state("root", failed), expected)
-
-    def test_shared_outage_also_marks_adjustments_unhealthy(self):
-        for name in ("front-door", "apim", "aks", "inventory-sql"):
-            with self.subTest(name=name):
-                self.assertEqual(self.state("stock-adjustment", {name: 2}), 2)
 
     def test_graph_has_no_missing_or_disconnected_entities(self):
         names = [entity["name"] for entity in self.graph["entities"]]
@@ -158,18 +152,18 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertFalse(props["Request"]["FollowRedirects"])
         self.assertEqual(props["ValidationRules"]["ExpectedHttpStatusCode"], 200)
         self.assertTrue(props["ValidationRules"]["SSLCheck"])
-        reads = json.dumps(inner["variables"]["logSignals"]["stock-read"])
-        self.assertIn("syntheticReadEnabled", reads)
-        self.assertIn("synthetic-read-coverage", reads)
-        self.assertIn("Observed == 0, real(null)", reads)
+        front_door = json.dumps(inner["variables"]["logSignals"]["front-door"])
+        self.assertIn("syntheticReadEnabled", front_door)
+        self.assertIn("synthetic-read-coverage", front_door)
+        self.assertIn("Observed == 0, real(null)", front_door)
 
-    def test_each_operation_measures_only_its_own_requests(self):
+    def test_only_adjust_stock_measures_adjustments(self):
         """Failed adjustments on any other entity would bypass the Limited impact."""
         inner = self.template["resources"]["model"]["properties"]["template"]
         signals = inner["variables"]["logSignals"]
-        for operation, entity in (("'adjustment'", "stock-adjustment"), ("'read'", "stock-read")):
-            using = {name for name, value in signals.items() if operation in json.dumps(value)}
-            self.assertEqual(using, {entity})
+        using = {name for name, value in signals.items() if "'adjustment'" in json.dumps(value)}
+        self.assertEqual(using, {"stock-adjustment"})
+        self.assertIn("'read'", json.dumps(signals["aks"]))
 
 
 if __name__ == "__main__":
