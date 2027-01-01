@@ -429,6 +429,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(settings["errorDegradedPercent"], 5)
         for override in ({"errorUnhealthyPercent": 5}, {"refreshMinutes": 2},
                          {"windowMinutes": 1}, {"minimumSamples": 0},
+                         {"capacityDegradedPercent": 70}, {"dtuUnhealthyPercent": 100},
+                         {"minimumRunningPods": 1},
                          {"syntheticReadEnabled": "false"}, {"syntheticLocations": []},
                          {"syntheticLocations": ["<LOCATION>"]}, {"unknown": 1},
                          {"ingestionDelayMinutes": True}):
@@ -456,7 +458,7 @@ class DeploymentTests(unittest.TestCase):
         entities = [{"name": name, "properties": {"provisioningState": "Succeeded", "healthState": "Healthy",
                     "signalGroups": {}}} for name in ["health-lab-test", *(item["name"] for item in graph["entities"])]]
         counts = {"stock-read": 5, "stock-adjustment": 3, "inventory-api": 4,
-                  "catalog-api": 5, "inventory-sql": 2, "catalog-sql": 2, "front-door": 1}
+                  "catalog-api": 5, "inventory-sql": 3, "catalog-sql": 3, "front-door": 1, "apim": 1}
         for entity in entities:
             name = entity["name"]
             signals = [{"name": f"signal-{index}", "status": {"healthState": "Healthy", "value": 0, "reportedAt": now}}

@@ -256,12 +256,18 @@ def health_settings(config):
         raise LabError("Unknown healthModel.settings; use the documented signal settings")
     settings = {**defaults, **overrides}
     for key in ("errorDegradedPercent", "errorUnhealthyPercent", "latencyDegradedMs",
-                "latencyUnhealthyMs", "windowMinutes", "ingestionDelayMinutes",
+                "latencyUnhealthyMs", "capacityDegradedPercent", "capacityUnhealthyPercent",
+                "dtuDegradedPercent", "dtuUnhealthyPercent", "minimumRunningPods", "windowMinutes", "ingestionDelayMinutes",
                 "refreshMinutes", "minimumSamples"):
         if type(settings[key]) is not int or settings[key] < 0:
             raise LabError(f"healthModel.settings.{key} must be a nonnegative integer")
     if not 0 < settings["errorDegradedPercent"] < settings["errorUnhealthyPercent"] <= 100:
         raise LabError("Health error thresholds must satisfy 0 < degraded < unhealthy <= 100")
+    for key in ("capacity", "dtu"):
+        if not 0 < settings[f"{key}DegradedPercent"] < settings[f"{key}UnhealthyPercent"] < 100:
+            raise LabError(f"Health {key} thresholds must satisfy 0 < degraded < unhealthy < 100")
+    if not 2 <= settings["minimumRunningPods"] <= 100:
+        raise LabError("healthModel.settings.minimumRunningPods must be 2..100")
     if not 0 < settings["latencyDegradedMs"] < settings["latencyUnhealthyMs"] <= 60000:
         raise LabError("Health latency thresholds must satisfy 0 < degraded < unhealthy <= 60000")
     if (settings["windowMinutes"] not in (5, 15, 30, 60)
@@ -333,7 +339,7 @@ def health_report(config, *, expected_state=None):
                 if "coverage" in signal["name"] and status.get("value") != 0:
                     issues.append(f"{label}: insufficient traffic or synthetic results")
         report.append({"entity": name, "state": props.get("healthState", "Unknown")})
-    expected_count = 26 if settings["syntheticReadEnabled"] else 24
+    expected_count = 29 if settings["syntheticReadEnabled"] else 27
     if count != expected_count:
         issues.append(f"Expected {expected_count} signals, observed {count}")
     root = next((item["state"] for item in report if item["entity"] == root_name), "Unknown")

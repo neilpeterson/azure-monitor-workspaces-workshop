@@ -9,6 +9,8 @@ param workspaceName string
 param applicationInsightsName string
 param frontDoorName string
 param apimName string
+@allowed(['Developer', 'PremiumV2'])
+param apimSkuName string
 param aksName string
 param sqlServerName string
 param inventoryDatabaseName string
@@ -212,6 +214,63 @@ var availabilityRules = {
   degradedRule: { operator: 'LessThan', threshold: 100 }
   unhealthyRule: { operator: 'LessThan', threshold: 90 }
 }
+var capacityRules = {
+  degradedRule: { operator: 'GreaterThan', threshold: tuning.capacityDegradedPercent }
+  unhealthyRule: { operator: 'GreaterThan', threshold: tuning.capacityUnhealthyPercent }
+}
+var dtuRules = {
+  degradedRule: { operator: 'GreaterThan', threshold: tuning.dtuDegradedPercent }
+  unhealthyRule: { operator: 'GreaterThan', threshold: tuning.dtuUnhealthyPercent }
+}
+var podRules = {
+  degradedRule: { operator: 'LessThan', threshold: tuning.minimumRunningPods }
+  unhealthyRule: { operator: 'LessThan', threshold: 1 }
+}
+// Every metric uses Average. On non-Premium classic APIM tiers, Maximum always reports 0.
+var metricDefaults = {
+  signalKind: 'AzureResourceMetric'
+  aggregationType: 'Average'
+  dataUnit: 'Percent'
+  refreshInterval: refreshInterval
+  timeGrain: 'PT${tuning.windowMinutes}M'
+}
+var databaseSignals = [
+  union(metricDefaults, {
+    name: 'availability'
+    metricNamespace: 'Microsoft.Sql/servers/databases'
+    metricName: 'availability'
+    evaluationRules: availabilityRules
+  })
+  union(metricDefaults, {
+    name: 'dtu-percent'
+    metricNamespace: 'Microsoft.Sql/servers/databases'
+    metricName: 'dtu_consumption_percent'
+    evaluationRules: dtuRules
+  })
+]
+var metricSignals = {
+  'front-door': [
+    union(metricDefaults, {
+      name: 'availability'
+      metricNamespace: 'Microsoft.Cdn/profiles'
+      metricName: 'OriginHealthPercentage'
+      evaluationRules: availabilityRules
+    })
+  ]
+  apim: [
+    union(metricDefaults, {
+      name: 'gateway-capacity'
+      metricNamespace: 'Microsoft.ApiManagement/service'
+      // v2 tiers report gateway CPU instead of the classic Capacity metric.
+      metricName: apimSkuName == 'PremiumV2' ? 'CpuPercent_Gateway' : 'Capacity'
+      timeGrain: 'PT30M'
+      evaluationRules: capacityRules
+    })
+  ]
+  aks: []
+  'inventory-sql': databaseSignals
+  'catalog-sql': databaseSignals
+}
 var requestSignals = [
   {
     name: 'server-errors'
@@ -228,13 +287,10 @@ resource root 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = {
   parent: healthModel
   name: healthModelName
   properties: {
-    displayName: 'Inventory workload (operation availability)'
+    displayName: 'Inventory workload'
     signalGroups: {
       dependencies: {
-        aggregationType: 'MaxNotHealthy'
-        degradedThreshold: 1
-        unhealthyThreshold: 2
-        unit: 'Absolute'
+        aggregationType: 'WorstOf'
         ignoreUnknown: false
       }
     }
@@ -247,7 +303,7 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
     name: entity.name
     properties: {
       displayName: entity.displayName
-      impact: 'Standard'
+      impact: entity.?impact ?? 'Standard'
       signalGroups: union(
         {
           dependencies: {
@@ -263,23 +319,7 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                 resourceHealth: {
                   enabled: entity.name == 'front-door' ? 'Disabled' : 'Enabled'
                 }
-                signals: entity.kind == 'database' || entity.name == 'front-door'
-                  ? [
-                      {
-                        name: 'availability'
-                        signalKind: 'AzureResourceMetric'
-                        metricNamespace: entity.kind == 'database'
-                          ? 'Microsoft.Sql/servers/databases'
-                          : 'Microsoft.Cdn/profiles'
-                        metricName: entity.kind == 'database' ? 'availability' : 'OriginHealthPercentage'
-                        aggregationType: 'Average'
-                        dataUnit: 'Percent'
-                        refreshInterval: refreshInterval
-                        timeGrain: 'PT${tuning.windowMinutes}M'
-                        evaluationRules: availabilityRules
-                      }
-                    ]
-                  : []
+                signals: metricSignals[entity.name]
               }
             }
           : {},
@@ -346,9 +386,7 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                               dataUnit: 'Count'
                               refreshInterval: refreshInterval
                               timeGrain: queryTimeGrain
-                              evaluationRules: {
-                                unhealthyRule: { operator: 'LessThan', threshold: 1 }
-                              }
+                              evaluationRules: podRules
                             }
                           ]
                         : [],

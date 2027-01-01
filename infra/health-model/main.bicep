@@ -18,6 +18,7 @@ module model './model.bicep' = {
     applicationInsightsName: dependencies.monitoring.applicationInsightsName
     frontDoorName: dependencies.afd.profileName
     apimName: dependencies.apim.name
+    apimSkuName: config.apim.skuName
     aksName: dependencies.aks.clusterName
     sqlServerName: dependencies.sql.sqlServerName
     inventoryDatabaseName: 'inventory'

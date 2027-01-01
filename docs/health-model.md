@@ -51,6 +51,9 @@ uses the application's monitoring region. Optional overrides under
 | --- | --- | --- |
 | `errorDegradedPercent`, `errorUnhealthyPercent` | 5, 20 | Integer percentages; 0 < degraded < unhealthy <= 100. |
 | `latencyDegradedMs`, `latencyUnhealthyMs` | 1000, 3000 | Integer milliseconds; 0 < degraded < unhealthy <= 60000. |
+| `capacityDegradedPercent`, `capacityUnhealthyPercent` | 40, 70 | Integer APIM gateway percentages; 0 < degraded < unhealthy < 100. |
+| `dtuDegradedPercent`, `dtuUnhealthyPercent` | 70, 90 | Integer SQL DTU percentages; 0 < degraded < unhealthy < 100. |
+| `minimumRunningPods` | 2 | 2..100; fewer running pods per API is Degraded, and none is Unhealthy. |
 | `windowMinutes` | 5 | 5, 15, 30, or 60; metric and KQL observation window. |
 | `ingestionDelayMinutes` | 2 | 0..15; KQL window ends this many minutes ago. |
 | `refreshMinutes` | 1 | 1, 5, 10, 15, 30, or 60. |
@@ -178,14 +181,14 @@ produce Unknown/error signals even after deployment succeeds.
 ## Operation-aware graph and rollup
 
 ```text
-Inventory workload root (MaxNotHealthy: degraded >=1, unhealthy >=2)
-├── Read stock (WorstOf)
+Inventory workload root (WorstOf)
+├── Read stock (WorstOf, Standard impact)
 │   ├── Front Door
 │   ├── APIM
 │   └── Inventory API readiness/pods
 │       ├── Inventory SQL
 │       └── AKS
-└── Adjust stock (WorstOf)
+└── Adjust stock (WorstOf, Limited impact)
     ├── Front Door                  [shared entity]
     ├── APIM                        [shared entity]
     ├── Inventory API readiness/pods [shared entity]
@@ -194,19 +197,20 @@ Inventory workload root (MaxNotHealthy: degraded >=1, unhealthy >=2)
         └── AKS                    [shared entity]
 ```
 
-All impacts are Standard. A Catalog failure makes adjustments Unhealthy and
-the root Degraded, while stock reads and Inventory readiness can stay Healthy.
+Adjust stock has Limited impact: it reaches the root one level less severe, so
+Unhealthy adjustments make the workload Degraded, and merely Degraded adjustments
+do not change it. Every other impact is Standard. A Catalog failure makes
+adjustments Unhealthy and the root Degraded, while stock reads and Inventory readiness can stay Healthy.
 Inventory SQL or shared ingress failure affects both operations. There is
 deliberately **no Inventory API -> Catalog edge**, no global Inventory request-error
 signal, and no APIM global 5xx signal: adjustment errors must not poison reads.
-The root expresses operation coverage, not “every component must be perfect”:
-one non-healthy operation is Degraded; two are Unhealthy. This includes two
-Degraded operations, not just two complete outages.
+The root follows the worst operation after impact is applied. Reading stock is
+the workload's main job, so lost reads make the root Unhealthy. Inspect Adjust
+stock directly as well: a green root does not rule out Degraded adjustments.
 
 `ignoreUnknown=false` is explicit. Do not mistake this for a fail-closed switch:
-WorstOf does not elevate Unknown above a known Healthy value. At the root the
-threshold-bearing MaxNotHealthy strategy counts non-healthy children without
-silently excluding Unknown. Coverage signals on both operations address silent
+WorstOf does not elevate Unknown above a known Healthy value, including at the
+root. Coverage signals on both operations address silent
 request streams; monitoring errors still require investigation.
 
 ## Signals, windows, missing data, and recovery
@@ -223,10 +227,12 @@ insufficient request evidence).
 | Each operation: p95 | >=1000 ms | >=3000 ms | Same operation-specific request set |
 | Each operation: sample coverage | fewer than 5 observed requests | never from this 0/1 signal | Insufficient traffic is explicitly Degraded, not success |
 | Each API: readiness errors/p95/coverage | same thresholds | same thresholds | Only GET `/readyz`; Inventory readiness intentionally excludes Catalog |
-| Each API: observed running pods | — | <1 | Latest KubePodInventory record per PodUid, matching cluster, namespace and service |
+| Each API: observed running pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
 | Catalog: business request failures | >=5% | >=20% | Catalog requests excluding probes and client 4xx |
 | Each SQL database: client failures | >=5% | >=20% | SQL AppDependencies from its owning role |
 | Each SQL database: platform availability | <100% | <90% | `Microsoft.Sql/servers/databases`, `availability`, Average |
+| Each SQL database: DTU use | >70% | >90% | `Microsoft.Sql/servers/databases`, `dtu_consumption_percent`, Average |
+| APIM: gateway capacity | >40% | >70% | `Microsoft.ApiManagement/service`, 30-minute Average; `Capacity` on Developer, `CpuPercent_Gateway` on PremiumV2 |
 | Front Door: origin reachability | <100% | <90% | `Microsoft.Cdn/profiles`, `OriginHealthPercentage`, Average |
 | Read operation: synthetic errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
 | Read operation: synthetic coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
@@ -235,9 +241,15 @@ insufficient request evidence).
 `KubePodInventory.PodStatus=Running` is **not** the Kubernetes Ready condition;
 the model does not claim otherwise. Database-aware readiness comes from actual
 `/readyz` responses. Running pod observations are an additional availability
-guard. No observations yields zero and therefore Unhealthy, which may mean
-either no pods **or a collector outage**. Check ingestion before diagnosing pods.
-It can retain a deleted pod observation until the window expires.
+guard. The query counts only the latest snapshot, so a deleted pod drops out at
+the next collection. No pods for a service yields zero and therefore Unhealthy.
+No rows for the whole namespace yields no result, so a collector outage is a
+monitoring gap rather than a reported pod outage.
+
+APIM capacity uses a 30-minute average because Microsoft advises acting on
+sustained load, and 40% for a single unit. On the Developer tier, `Maximum`
+always reports 0. Capacity does not reflect the lab's request rate limit. The
+DTU thresholds are starting points and apply only to DTU-based database tiers.
 
 Error/latency signals require five observed samples, otherwise return null (no
 healthy value is fabricated). Coverage returns 1 for insufficient samples and 0
@@ -315,7 +327,7 @@ against a live workspace**; source ingestion and actual exporter naming remain
 mandatory live acceptance checks. The templates contain no health-model API
 blocker; live availability and Milestone B demonstration remain unverified.
 
-Costs: 22 metric/log signals with read synthetics enabled (20 when disabled),
+Costs: 25 metric/log signals with read synthetics enabled (23 when disabled),
 plus four free Resource Health signals, subject to current service billing.
 Standard availability test executions are charged separately per location/run;
 Log Analytics ingestion/retention and Application Insights

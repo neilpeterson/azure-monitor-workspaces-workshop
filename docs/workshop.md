@@ -87,7 +87,8 @@ make traffic PARAMS=infra/parameters/local.bicepparam DURATION=900 INTERVAL=5
 
 In another terminal, run `make health-check` after a full observation/ingestion
 window. Use `make fault SERVICE=catalog ERROR_RATE=1` for a partial outage,
-then `make health-check EXPECTED_STATE=Degraded` after signals catch up. Confirm
+then `make health-check EXPECTED_STATE=Degraded` after signals catch up. The same
+fault with `SERVICE=inventory` stops reads too, so expect `Unhealthy`. For Catalog, confirm
 reads still succeed while adjustments fail; reset with `make reset` and keep
 traffic running until `make health-check` succeeds again. Failed compensation
 requires inspecting stock before restarting traffic.

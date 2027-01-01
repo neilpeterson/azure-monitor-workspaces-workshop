@@ -80,9 +80,9 @@ only adjustments need Catalog. The bottom boxes group dependencies for clarity;
 the deployed model tracks them individually.
 
 **What drives the health states:** Request errors and latency measure each
-operation. Readiness checks and pod counts assess the APIs; SQL availability and
-client failures assess the databases; Front Door origin metrics and Azure
-Resource Health assess the infrastructure. A public availability test also
+operation. Readiness checks and pod counts assess the APIs; SQL availability, DTU
+use and client failures assess the databases; Front Door origin metrics, APIM
+gateway capacity and Azure Resource Health assess the infrastructure. A public availability test also
 calls `GET /stock/SKU-1001` through Front Door to check the read path end to end.
 These signals use Azure Monitor metrics and application/pod telemetry in Log
 Analytics, evaluated against configured thresholds. Missing evidence can produce
@@ -90,8 +90,8 @@ an **Unknown** state; it is not treated as proof of health.
 
 **Example:** A Catalog failure can make Adjust stock **Unhealthy** while Read
 stock stays **Healthy**. The overall workload becomes **Degraded**, showing
-partial availability instead of reporting the whole application as down. The
-root is configured to become **Unhealthy** when both operations are non-healthy.
+partial availability instead of reporting the whole application as down. If reads
+fail, the workload becomes **Unhealthy**, because reading stock is its main job.
 See [health-model configuration](docs/health-model.md) for detailed signals and rollup.
 
 ## Test the deployed API

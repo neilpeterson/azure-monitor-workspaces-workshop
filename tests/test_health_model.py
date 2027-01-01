@@ -15,6 +15,7 @@ class HealthGraphTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.graph = json.loads((MODEL / "model.json").read_text())
+        cls.impacts = {item["name"]: item.get("impact", "Standard") for item in cls.graph["entities"]}
         cls.children = {}
         for edge in cls.graph["relationships"]:
             cls.children.setdefault(edge["parent"], set()).add(edge["child"])
@@ -42,6 +43,37 @@ class HealthGraphTests(unittest.TestCase):
                     {"front-door", "apim", "aks", "inventory-api", "inventory-sql"}
                     <= self.dependencies(operation)
                 )
+
+    def state(self, entity, failed):
+        """Worst-of rollup, where Limited impact lowers each propagated state by one level."""
+        level = failed.get(entity, 0)
+        for child in self.children.get(entity, ()):
+            level = max(level, self.propagated(child, failed))
+        return level
+
+    def propagated(self, entity, failed):
+        level = self.state(entity, failed)
+        return max(0, level - 1) if self.impacts[entity] == "Limited" else level
+
+    def test_only_adjustments_have_limited_impact(self):
+        limited = {name for name, impact in self.impacts.items() if impact != "Standard"}
+        self.assertEqual(limited, {"stock-adjustment"})
+
+    def test_workload_state_reflects_which_operation_is_lost(self):
+        healthy, degraded, unhealthy = range(3)
+        cases = (
+            ({}, healthy),
+            ({"catalog-sql": unhealthy}, degraded),
+            ({"catalog-api": unhealthy}, degraded),
+            ({"catalog-api": degraded}, healthy),
+            ({"inventory-api": degraded}, degraded),
+            ({"inventory-sql": unhealthy}, unhealthy),
+            ({"stock-read": unhealthy}, unhealthy),
+        )
+        for failed, expected in cases:
+            with self.subTest(failed=failed):
+                root = max(self.propagated(name, failed) for name in ("stock-read", "stock-adjustment"))
+                self.assertEqual(root, expected)
 
     def test_graph_has_no_missing_or_disconnected_entities(self):
         names = [entity["name"] for entity in self.graph["entities"]]
@@ -79,23 +111,32 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertEqual(set(params["dependencies"]["value"]), {"monitoring", "aks", "sql", "afd", "apim"})
         self.assertIn("healthModel", template["outputs"]["result"]["value"])
 
-    def test_root_rollup_treats_partial_loss_as_degraded(self):
+    def test_root_uses_worst_operation_and_entities_take_impact_from_graph(self):
         inner = self.template["resources"]["model"]["properties"]["template"]
-        root = next(
-            resource for resource in inner["resources"]
-            if resource["type"] == "Microsoft.CloudHealth/healthmodels/entities"
-            and "copy" not in resource
-        )
+        entities = [item for item in inner["resources"]
+                    if item["type"] == "Microsoft.CloudHealth/healthmodels/entities"]
+        root = next(item for item in entities if "copy" not in item)
         strategy = root["properties"]["signalGroups"]["dependencies"]
-        self.assertEqual(strategy["aggregationType"], "MaxNotHealthy")
-        self.assertIs(strategy["ignoreUnknown"], False)
-        for unavailable, expected in ((0, "Healthy"), (1, "Degraded"), (2, "Unhealthy")):
-            actual = (
-                "Unhealthy" if unavailable >= strategy["unhealthyThreshold"]
-                else "Degraded" if unavailable >= strategy["degradedThreshold"]
-                else "Healthy"
-            )
-            self.assertEqual(actual, expected)
+        self.assertEqual(strategy, {"aggregationType": "WorstOf", "ignoreUnknown": False})
+        children = next(item for item in entities if "copy" in item)
+        self.assertIn("'impact'", children["properties"]["impact"])
+        self.assertIn("'Standard'", children["properties"]["impact"])
+
+    def test_capacity_and_pod_signals(self):
+        inner = self.template["resources"]["model"]["properties"]["template"]
+        variables = inner["variables"]
+        metrics = json.dumps(variables["metricSignals"])
+        # Front Door 5XX mixes operations, so it must not override the Limited impact of adjustments.
+        self.assertNotIn("5XX", metrics)
+        self.assertIn("'CpuPercent_Gateway', 'Capacity'", metrics)
+        self.assertIn("PT30M", metrics)
+        self.assertEqual(variables["metricDefaults"]["aggregationType"], "Average")
+        self.assertIn("dtu_consumption_percent", json.dumps(variables["databaseSignals"]))
+        self.assertEqual(variables["podRules"]["unhealthyRule"], {"operator": "LessThan", "threshold": 1})
+        self.assertIn("minimumRunningPods", variables["podRules"]["degradedRule"]["threshold"])
+        pods = (MODEL / "queries/pods.kql").read_text()
+        self.assertIn("where TimeGenerated == lastSeen", pods)
+        self.assertIn("where Rows > 0", pods, "Missing inventory must be Unknown, not zero pods")
 
     def test_queries_keep_ingestion_delay_and_missing_evidence(self):
         inner = self.template["resources"]["model"]["properties"]["template"]

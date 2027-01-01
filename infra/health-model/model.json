@@ -1,7 +1,7 @@
 {
   "entities": [
     {"name": "stock-read", "displayName": "Read stock", "kind": "operation", "role": "inventory", "operation": "read"},
-    {"name": "stock-adjustment", "displayName": "Adjust stock", "kind": "operation", "role": "inventory", "operation": "adjustment"},
+    {"name": "stock-adjustment", "displayName": "Adjust stock", "kind": "operation", "role": "inventory", "operation": "adjustment", "impact": "Limited"},
     {"name": "inventory-api", "displayName": "Inventory readiness and pods", "kind": "service", "role": "inventory"},
     {"name": "catalog-api", "displayName": "Catalog requests, readiness and pods", "kind": "service", "role": "catalog"},
     {"name": "inventory-sql", "displayName": "Inventory SQL", "kind": "database", "role": "inventory"},
