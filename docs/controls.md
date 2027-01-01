@@ -7,6 +7,14 @@ No live compliance service is queried by the deployment tooling.
 
 ## Intentional lab exceptions
 
+The table's network controls describe private mode. Public mode
+(`config.network.privateNetworkingEnabled: false`) deliberately replaces those
+controls: APIM has only the spoofable FDID header guard, APIM-to-AKS HTTP uses
+public endpoints restricted to APIM IPs, SQL admits the AKS outbound/developer
+IPs, and ACR is public but authenticated. There are no private endpoints or
+build pool. This mode is not equivalent origin isolation or transport security.
+Its live negative-access checks are pending; see [the walkthrough](workshop.md#public-networking-option).
+
 | Area | Design | Remaining approval or live evidence |
 | --- | --- | --- |
 | Application encryption | HTTPS to AFD and APIM; private HTTP from APIM through the gateway and between APIs | Accepted lab design, not proof of an encryption-control exception; HTTPS follow-up in TASKS |

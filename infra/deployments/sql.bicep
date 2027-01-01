@@ -8,6 +8,8 @@ module sql '../sql/main.bicep' = {
   params: {
     namePrefix: config.deployment.namePrefix
     location: config.deployment.location
+    privateNetworkingEnabled: config.network.?privateNetworkingEnabled ?? true
+    aksOutboundIpAddress: (config.network.?privateNetworkingEnabled ?? true) ? '' : dependencies.aks.outboundIpAddress
     sqlServerName: name
     sqlAdminLogin: config.sqlAdmin.displayName
     sqlAdminObjectId: config.sqlAdmin.objectId

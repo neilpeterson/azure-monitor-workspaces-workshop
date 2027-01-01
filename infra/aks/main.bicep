@@ -2,6 +2,7 @@ targetScope = 'resourceGroup'
 
 param name string
 param location string
+param privateNetworkingEnabled bool = true
 @description('Optional FirstPartyUsage allocation tag. Uses an explicit outbound IP when set.')
 param publicIpTag string = ''
 param aksSubnetResourceId string
@@ -29,11 +30,7 @@ param serviceCidr string = '10.43.0.0/16'
 param dnsServiceIp string = '10.43.0.10'
 
 var publicIpTagValue = empty(publicIpTag) || startsWith(publicIpTag, '/') ? publicIpTag : '/${publicIpTag}'
-
-resource subnet 'Microsoft.Network/virtualNetworks/subnets@2025-05-01' existing = {
-  name: '${split(aksSubnetResourceId, '/')[8]}/${split(aksSubnetResourceId, '/')[10]}'
-  scope: resourceGroup(split(aksSubnetResourceId, '/')[2], split(aksSubnetResourceId, '/')[4])
-}
+var explicitOutboundIp = !privateNetworkingEnabled || !empty(publicIpTag)
 
 resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing = {
   name: last(split(acrResourceId, '/'))
@@ -52,18 +49,18 @@ resource kubeletIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-
   tags: tags
 }
 
-resource outboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = if (!empty(publicIpTag)) {
-  name: 'pip-${name}-outbound-${uniqueString(publicIpTag)}'
+resource outboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = if (explicitOutboundIp) {
+  name: empty(publicIpTag) ? 'pip-${name}-outbound' : 'pip-${name}-outbound-${uniqueString(publicIpTag)}'
   location: location
   tags: tags
   sku: { name: 'Standard' }
   properties: {
     publicIPAllocationMethod: 'Static'
-    ipTags: [{ ipTagType: 'FirstPartyUsage', tag: publicIpTagValue }]
+    ipTags: empty(publicIpTag) ? [] : [{ ipTagType: 'FirstPartyUsage', tag: publicIpTagValue }]
   }
 }
 
-resource outboundIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(publicIpTag)) {
+resource outboundIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (explicitOutboundIp) {
   name: guid(outboundIp!.id, controlPlaneIdentity.id, 'NetworkContributor')
   scope: outboundIp
   properties: {
@@ -73,12 +70,36 @@ resource outboundIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' =
   }
 }
 
-module subnetAccess './subnet-access.bicep' = {
+resource gatewayIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = if (!privateNetworkingEnabled) {
+  name: empty(publicIpTag) ? 'pip-${name}-gateway' : 'pip-${name}-gateway-${uniqueString(publicIpTag)}'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: {
+    publicIPAllocationMethod: 'Static'
+    ipTags: empty(publicIpTag) ? [] : [{ ipTagType: 'FirstPartyUsage', tag: publicIpTagValue }]
+  }
+}
+
+resource gatewayIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!privateNetworkingEnabled) {
+  name: guid(gatewayIp!.id, controlPlaneIdentity.id, 'NetworkContributor')
+  scope: gatewayIp
+  properties: {
+    principalId: controlPlaneIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4d97b98b-1d4f-4787-a291-c67834d212e7')
+  }
+}
+
+module subnetAccess './subnet-access.bicep' = if (privateNetworkingEnabled) {
   name: '${name}-subnet-access'
-  scope: resourceGroup(split(aksSubnetResourceId, '/')[2], split(aksSubnetResourceId, '/')[4])
+  scope: resourceGroup(
+    privateNetworkingEnabled ? split(aksSubnetResourceId, '/')[2] : subscription().subscriptionId,
+    privateNetworkingEnabled ? split(aksSubnetResourceId, '/')[4] : resourceGroup().name
+  )
   params: {
-    virtualNetworkName: split(aksSubnetResourceId, '/')[8]
-    subnetName: split(aksSubnetResourceId, '/')[10]
+    virtualNetworkName: privateNetworkingEnabled ? split(aksSubnetResourceId, '/')[8] : ''
+    subnetName: privateNetworkingEnabled ? split(aksSubnetResourceId, '/')[10] : ''
     principalId: controlPlaneIdentity.properties.principalId
   }
 }
@@ -146,7 +167,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       osDiskType: 'Managed'
       osDiskSizeGB: 64
       maxPods: 60
-      vnetSubnetID: subnet.id
+      ...(privateNetworkingEnabled ? { vnetSubnetID: aksSubnetResourceId } : {})
       enableNodePublicIP: false
       upgradeSettings: { maxSurge: '1' }
     }]
@@ -160,9 +181,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       dnsServiceIP: dnsServiceIp
       loadBalancerSku: 'standard'
       outboundType: 'loadBalancer'
-      loadBalancerProfile: empty(publicIpTag)
-        ? { managedOutboundIPs: { count: 1 } }
-        : { outboundIPs: { publicIPs: [{ id: outboundIp!.id }] } }
+      loadBalancerProfile: explicitOutboundIp
+        ? { outboundIPs: { publicIPs: [{ id: outboundIp!.id }] } }
+        : { managedOutboundIPs: { count: 1 } }
     }
     autoUpgradeProfile: {
       upgradeChannel: 'patch'
@@ -188,7 +209,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       }
     }
   }
-  dependsOn: [subnetAccess, kubeletIdentityAccess, registryPull, outboundIpAccess]
+  dependsOn: [subnetAccess, kubeletIdentityAccess, registryPull, outboundIpAccess, gatewayIpAccess]
 }
 
 resource operatorAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -276,3 +297,7 @@ output kubeletPrincipalId string = kubeletIdentity.properties.principalId
 output controlPlanePrincipalId string = controlPlaneIdentity.properties.principalId
 output nodeResourceGroup string = cluster.properties.nodeResourceGroup
 output gatewayClassName string = 'approuting-istio'
+output outboundIpAddress string = explicitOutboundIp ? outboundIp!.properties.ipAddress! : ''
+output gatewayPublicIpAddress string = privateNetworkingEnabled ? '' : gatewayIp!.properties.ipAddress!
+output gatewayPublicIpName string = privateNetworkingEnabled ? '' : gatewayIp!.name
+output gatewayPublicIpResourceGroup string = privateNetworkingEnabled ? '' : resourceGroup().name

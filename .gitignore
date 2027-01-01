@@ -227,6 +227,7 @@ local.bicepparam
 infra/parameters/*.bicepparam
 !infra/parameters/base.bicepparam
 !infra/parameters/lab.example.bicepparam
+!infra/parameters/public.example.bicepparam
 infra/parameters/.generated/
 .lab/
 *.db

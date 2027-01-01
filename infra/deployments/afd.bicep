@@ -13,7 +13,7 @@ module afd '../afd/main.bicep' = {
     endpointName: endpointName
     wafPolicyName: 'waf${replace(prefix, '-', '')}'
     apimHostname: '${apimName}.azure-api.net'
-    usePrivateLink: config.apim.skuName == 'PremiumV2'
+    usePrivateLink: (config.network.?privateNetworkingEnabled ?? true) && config.apim.skuName == 'PremiumV2'
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     tags: union(config.tags, {
       workshop: 'aks-health-model-lab'

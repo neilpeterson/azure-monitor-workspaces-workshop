@@ -59,6 +59,7 @@ module apim './apim.bicep' = {
     dependencies: {
       monitoring: monitoring.outputs.result
       network: network.outputs.result
+      aks: aks.outputs.result
       afd: afd.outputs.result
     }
   }

@@ -6,11 +6,13 @@ Images: state.images.catalog/inventory (immutable registry digest references).
 Kubernetes mutations require --execute, KUBECONFIG and KUBE_CONTEXT.
 No Azure resource creation, credential-context changes, or image publication.
 
-Required for render/apply:
+Private-mode inputs for render/apply:
   config.network.ingressIpAddress; state.network.apimSubnetPrefix;
   state.sql.{sqlServerFqdn,sqlPrivateEndpointIp,inventoryDatabaseName,
   catalogDatabaseName,inventoryIdentityClientId,catalogIdentityClientId};
   state.monitoring.applicationInsightsConnectionString; state.images.
+Public mode instead uses state.aks.gatewayPublicIp{Address,Name,ResourceGroup}
+and state.apim.publicIpAddresses; no private endpoint IP or subnet is required.
 Kubernetes actions additionally require state.aks.clusterName matching the
 isolated kubeconfig cluster. config.runtime.namespace defaults to inventory
 and no other namespace is permitted. Bootstrap needs only the SQL server,
@@ -33,7 +35,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from runtime_manifests import GATEWAY, NAMESPACE, OWNER, ROOT, private_ip, render, required
+from runtime_manifests import GATEWAY, NAMESPACE, OWNER, ROOT, gateway_settings, render, required
 
 
 def run(command, *, payload=None, env=None, timeout=330):
@@ -100,15 +102,15 @@ def apply(config, state):
         cluster.rollout(service)
     cluster.call("wait", "--for=condition=Programmed", "gateway/" + GATEWAY, "--timeout=300s")
     service = json.loads(cluster.call("get", "service", GATEWAY + "-approuting-istio", "-o", "json"))
-    expected_ip = private_ip(required(config.get("network", {}), "ingressIpAddress"))
+    expected_ip, sources, annotations = gateway_settings(config, state)
     addresses = [item.get("ip") for item in service.get("status", {}).get("loadBalancer", {}).get("ingress", [])]
     if addresses != [expected_ip]:
-        raise RuntimeError("Gateway must expose only the configured private IPv4 address")
+        raise RuntimeError("Gateway must expose only the configured IPv4 address")
     spec = service["spec"]
-    if (service["metadata"].get("annotations", {}).get("service.beta.kubernetes.io/azure-load-balancer-internal") != "true"
-            or spec.get("loadBalancerSourceRanges") != [state["network"]["apimSubnetPrefix"]]
+    if (any(service["metadata"].get("annotations", {}).get(key) != value for key, value in annotations.items())
+            or spec.get("loadBalancerSourceRanges") != sources
             or spec.get("externalTrafficPolicy") != "Local"):
-        raise RuntimeError("Managed gateway did not preserve the APIM-only internal LB settings")
+        raise RuntimeError("Managed gateway did not preserve the APIM-only load balancer settings")
     ports = {p["port"] for p in spec["ports"]}
     if 80 not in ports or ports - {80, 15021}:
         raise RuntimeError("Gateway has unexpected listener ports")

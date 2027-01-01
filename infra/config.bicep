@@ -18,6 +18,7 @@ type WorkshopConfig = {
     principalObjectId: string
   }
   network: {
+    privateNetworkingEnabled: bool?
     publicIpTag: string?
     publicIpTagAllowedLocations: string[]?
     vnetAddressPrefix: string

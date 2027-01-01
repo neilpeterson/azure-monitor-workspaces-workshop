@@ -2,6 +2,23 @@
 
 ## Status and review boundary
 
+### Optional public-networking branch
+
+`feature/optional-private-networking` adds a simpler deployment-time mode;
+the private-network implementation remains the default. This is a new isolated
+environment, not a migration of an existing lab.
+
+- [x] Add `config.network.privateNetworkingEnabled` and a public parameter example.
+- [x] Omit custom VNet, private endpoints/DNS, NAT, and private build pool in public mode.
+- [x] Use APIM Developer without VNet injection; retain the FDID header policy
+  with its documented spoofing limitation.
+- [x] Restrict public AKS ingress to APIM IPs and public SQL to AKS outbound/developer IPs.
+- [x] Preserve workload identities, pod isolation, scan gates, and health-model deployment.
+- [ ] Deploy a fresh public lab; verify image builds, API reads/writes, SQL
+  connectivity, APIM-only AKS ingress, denied off-allowlist SQL access, and model signals.
+
+### Previous handoff
+
 **Implementation is integrated on `staging` for user testing, not merged to
 `main`. The previous Developer-mode lab passed public end-to-end reads and
 compensated adjustments. Premium v2 / Private Link is now selected for a fresh

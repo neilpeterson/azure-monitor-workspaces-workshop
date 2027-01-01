@@ -2,6 +2,7 @@ targetScope = 'resourceGroup'
 
 param name string
 param location string
+param privateNetworkingEnabled bool = true
 @allowed(['Developer', 'PremiumV2'])
 param skuName string = 'Developer'
 @description('Premium v2 bootstrap only: the launcher disables public network access after Private Link approval.')
@@ -14,8 +15,8 @@ param publisherName string
 @maxLength(36)
 @description('AFD properties.frontDoorId UUID, NOT its ARM resource ID.')
 param frontDoorId string
-@description('Reserved private IPv4 address of the Inventory Gateway API internal load balancer. Private HTTP is an approved lab exception.')
-param gatewayPrivateIp string
+@description('Private or public IPv4 address of the Inventory Gateway API load balancer. HTTP is a lab-only exception.')
+param gatewayIp string
 param workspaceResourceId string
 @description('Existing Entra-only Application Insights component in this resource group.')
 param applicationInsightsName string
@@ -50,11 +51,11 @@ resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   properties: {
     publisherEmail: publisherEmail
     publisherName: publisherName
-    virtualNetworkType: skuName == 'PremiumV2' ? 'Internal' : 'External'
-    virtualNetworkConfiguration: {
+    virtualNetworkType: privateNetworkingEnabled ? (skuName == 'PremiumV2' ? 'Internal' : 'External') : 'None'
+    ...(privateNetworkingEnabled ? { virtualNetworkConfiguration: {
       subnetResourceId: subnetResourceId
-    }
-    publicNetworkAccess: skuName == 'PremiumV2' && disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
+    }} : {})
+    publicNetworkAccess: privateNetworkingEnabled && skuName == 'PremiumV2' && disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
     // TLS/cipher overrides are classic-tier settings; Premium v2 manages them.
     ...(skuName == 'Developer' ? {
       customProperties: {
@@ -89,7 +90,7 @@ resource inventory 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     protocols: [
       'https'
     ]
-    serviceUrl: 'http://${gatewayPrivateIp}'
+    serviceUrl: 'http://${gatewayIp}'
     subscriptionRequired: false
     format: 'openapi+json'
     value: loadTextContent('inventory.openapi.json')
@@ -117,7 +118,7 @@ resource probe 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     protocols: [
       'https'
     ]
-    serviceUrl: 'http://${gatewayPrivateIp}'
+    serviceUrl: 'http://${gatewayIp}'
     subscriptionRequired: false
   }
   dependsOn: [
@@ -314,3 +315,4 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
 output resourceId string = apim.id
 output gatewayUrl string = apim.properties.gatewayUrl
 output principalId string = apim.identity.principalId
+output publicIpAddresses array = apim.properties.publicIPAddresses ?? []

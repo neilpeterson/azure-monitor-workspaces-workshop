@@ -3,6 +3,9 @@ targetScope = 'resourceGroup'
 param namePrefix string
 param sqlServerName string
 param location string
+param privateNetworkingEnabled bool = true
+@description('Fixed AKS outbound IPv4 address, required for public networking.')
+param aksOutboundIpAddress string = ''
 @description('Display name of the explicitly configured Entra administrator; no deployer identity assumptions.')
 param sqlAdminLogin string
 param sqlAdminObjectId string
@@ -54,6 +57,15 @@ resource developerFirewall 'Microsoft.Sql/servers/firewallRules@2025-01-01' = if
   }
 }
 
+resource aksFirewall 'Microsoft.Sql/servers/firewallRules@2025-01-01' = if (!privateNetworkingEnabled && !empty(aksOutboundIpAddress) && aksOutboundIpAddress != '0.0.0.0') {
+  parent: sqlServer
+  name: 'AksOutboundOnly'
+  properties: {
+    startIpAddress: aksOutboundIpAddress
+    endIpAddress: aksOutboundIpAddress
+  }
+}
+
 resource connectionPolicy 'Microsoft.Sql/servers/connectionPolicies@2025-01-01' = {
   parent: sqlServer
   name: 'default'
@@ -97,7 +109,7 @@ resource federatedCredentials 'Microsoft.ManagedIdentity/userAssignedIdentities/
   }
 }]
 
-resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
+resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = if (privateNetworkingEnabled) {
   name: 'pe-${sqlServerName}'
   location: location
   tags: tags
@@ -121,7 +133,7 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
   }
 }
 
-resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = {
+resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = if (privateNetworkingEnabled) {
   parent: privateEndpoint
   name: 'default'
   properties: {
@@ -166,7 +178,7 @@ output inventoryIdentityPrincipalId string = identities[1].properties.principalI
 output catalogIdentityPrincipalId string = identities[0].properties.principalId
 output inventoryIdentityClientId string = identities[1].properties.clientId
 output catalogIdentityClientId string = identities[0].properties.clientId
-output sqlPrivateEndpointIp string = privateEndpointIpAddress
+output sqlPrivateEndpointIp string = privateNetworkingEnabled ? privateEndpointIpAddress : ''
 output services array = [for (service, i) in serviceNames: {
   name: service
   database: databases[i].name

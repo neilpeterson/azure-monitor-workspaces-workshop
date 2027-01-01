@@ -4,6 +4,7 @@ targetScope = 'resourceGroup'
 @maxLength(50)
 param name string
 param location string
+param privateNetworkingEnabled bool = true
 param privateEndpointSubnetResourceId string
 param privateDnsZoneResourceId string
 param buildSubnetResourceId string
@@ -28,8 +29,8 @@ resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' = {
     publicNetworkAccess: 'Enabled'
     networkRuleBypassOptions: 'None'
     networkRuleSet: {
-      defaultAction: 'Deny'
-      ipRules: [{ action: 'Allow', value: '${developerIpAddress}/32' }]
+      defaultAction: privateNetworkingEnabled ? 'Deny' : 'Allow'
+      ipRules: privateNetworkingEnabled ? [{ action: 'Allow', value: '${developerIpAddress}/32' }] : []
     }
     roleAssignmentMode: 'LegacyRegistryPermissions'
     dataEndpointEnabled: true
@@ -46,7 +47,7 @@ resource developerPush 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
+resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = if (privateNetworkingEnabled) {
   name: 'pe-${name}'
   location: location
   tags: tags
@@ -62,7 +63,7 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2025-05-01' = {
   }
 }
 
-resource buildPool 'Microsoft.ContainerRegistry/registries/agentPools@2025-03-01-preview' = {
+resource buildPool 'Microsoft.ContainerRegistry/registries/agentPools@2025-03-01-preview' = if (privateNetworkingEnabled) {
   parent: registry
   name: 'build'
   location: location
@@ -89,7 +90,7 @@ resource developerTasks 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   }
 }
 
-resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = {
+resource privateDns 'Microsoft.Network/privateEndpoints/privateDnsZoneGroups@2025-05-01' = if (privateNetworkingEnabled) {
   parent: privateEndpoint
   name: 'default'
   properties: {
@@ -114,5 +115,5 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
 output resourceId string = registry.id
 output name string = registry.name
 output loginServer string = registry.properties.loginServer
-output privateEndpointResourceId string = privateEndpoint.id
-output buildAgentPoolName string = buildPool.name
+output privateEndpointResourceId string = privateNetworkingEnabled ? privateEndpoint!.id : ''
+output buildAgentPoolName string = privateNetworkingEnabled ? buildPool!.name : ''

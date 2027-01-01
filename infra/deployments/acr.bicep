@@ -7,6 +7,7 @@ module acr '../acr/main.bicep' = {
   params: {
     name: 'acr${replace(config.deployment.namePrefix, '-', '')}${uniqueString(resourceGroup().id)}'
     location: config.deployment.location
+    privateNetworkingEnabled: config.network.?privateNetworkingEnabled ?? true
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     privateEndpointSubnetResourceId: dependencies.network.privateEndpointSubnetId
     privateDnsZoneResourceId: dependencies.network.acrPrivateDnsZoneResourceId

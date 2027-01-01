@@ -7,6 +7,7 @@ module aks '../aks/main.bicep' = {
   params: {
     name: 'aks-${config.deployment.namePrefix}'
     location: config.deployment.location
+    privateNetworkingEnabled: config.network.?privateNetworkingEnabled ?? true
     publicIpTag: config.network.?publicIpTag ?? ''
     aksSubnetResourceId: dependencies.network.aksSubnetId
     acrResourceId: dependencies.acr.resourceId
@@ -36,4 +37,8 @@ output result object = {
   controlPlanePrincipalId: aks.outputs.controlPlanePrincipalId
   nodeResourceGroup: aks.outputs.nodeResourceGroup
   gatewayClassName: aks.outputs.gatewayClassName
+  outboundIpAddress: aks.outputs.outboundIpAddress
+  gatewayPublicIpAddress: aks.outputs.gatewayPublicIpAddress
+  gatewayPublicIpName: aks.outputs.gatewayPublicIpName
+  gatewayPublicIpResourceGroup: aks.outputs.gatewayPublicIpResourceGroup
 }

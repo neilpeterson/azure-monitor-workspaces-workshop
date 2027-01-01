@@ -71,6 +71,78 @@ def test_gateway_is_private_apim_only_http_and_local_probes(inputs):
     assert route["spec"]["rules"][0]["backendRefs"] == [{"name": "inventory-api", "port": 8080}]
 
 
+@pytest.fixture
+def public_inputs(inputs):
+    config, state = inputs
+    config["network"] = {"privateNetworkingEnabled": False}
+    state["network"] = {"privateNetworkingEnabled": False}
+    state["sql"]["sqlPrivateEndpointIp"] = ""
+    state["aks"] = {"clusterName": "test-cluster", "gatewayPublicIpAddress": "8.8.4.4",
+                    "gatewayPublicIpName": "pip-test-gateway", "gatewayPublicIpResourceGroup": "rg-test"}
+    state["apim"] = {"publicIpAddresses": ["8.8.8.8"]}
+    return config, state
+
+
+def test_public_gateway_is_apim_only_and_sql_egress_uses_public_tls(public_inputs):
+    items = render(*public_inputs)["items"]
+    gateway = next(o for o in items if o["kind"] == "Gateway")["spec"]
+    annotations = gateway["infrastructure"]["annotations"]
+    assert annotations["service.beta.kubernetes.io/azure-load-balancer-internal"] == "false"
+    assert annotations["service.beta.kubernetes.io/azure-pip-name"] == "pip-test-gateway"
+    assert annotations["service.beta.kubernetes.io/azure-load-balancer-resource-group"] == "rg-test"
+    options = json.loads(next(o for o in items if o["metadata"]["name"] == "gateway-options")["data"]["service"])
+    assert options["spec"] == {"loadBalancerSourceRanges": ["8.8.8.8/32"], "externalTrafficPolicy": "Local"}
+    policies = {o["metadata"]["name"]: o["spec"] for o in items if o["kind"] == "NetworkPolicy"}
+    assert policies["gateway-ingress"]["ingress"][0]["from"] == [{"ipBlock": {"cidr": "8.8.8.8/32"}}]
+    for service in ("inventory", "catalog"):
+        rule = next(r for r in policies[service + "-api-egress"]["egress"]
+                    if r["ports"] == [{"protocol": "TCP", "port": 1433}])
+        assert rule["to"][0]["ipBlock"]["cidr"] == "0.0.0.0/0"
+        assert "10.0.0.0/8" in rule["to"][0]["ipBlock"]["except"]
+    assert all(o["spec"]["type"] == "ClusterIP" for o in items if o["kind"] == "Service")
+
+
+@pytest.mark.parametrize("sources", [[], None, ["0.0.0.0"], ["10.0.0.1"], ["8.8.8.0/24"]])
+def test_public_gateway_never_falls_back_to_unrestricted_ingress(public_inputs, sources):
+    config, state = public_inputs
+    state["apim"]["publicIpAddresses"] = sources
+    with pytest.raises(ValueError):
+        render(config, state)
+
+
+def test_render_rejects_network_mode_mismatch(public_inputs):
+    config, state = public_inputs
+    state["network"]["privateNetworkingEnabled"] = True
+    with pytest.raises(ValueError, match="mode"):
+        render(config, state)
+
+
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_public_apply_verifies_actual_gateway_restrictions(public_inputs, monkeypatch, unsafe):
+    config, state = public_inputs
+    items = render(config, state)["items"]
+    annotations = next(o for o in items if o["kind"] == "Gateway")["spec"]["infrastructure"]["annotations"]
+    service = {"metadata": {"annotations": annotations},
+               "status": {"loadBalancer": {"ingress": [{"ip": "8.8.4.4"}]}},
+               "spec": {"loadBalancerSourceRanges": ["0.0.0.0/0"] if unsafe else ["8.8.8.8/32"],
+                        "externalTrafficPolicy": "Local", "ports": [{"port": 80}, {"port": 15021}]}}
+    cluster = MagicMock()
+    def call(*args, **kwargs):
+        if args[:2] == ("get", "service"):
+            return json.dumps(service)
+        if args[:2] == ("get", "httproute"):
+            return json.dumps({"status": {"parents": [{"conditions": [
+                {"type": name, "status": "True"} for name in ("Accepted", "ResolvedRefs")]}]}})
+        return ""
+    cluster.call.side_effect = call
+    monkeypatch.setattr(runtime, "Cluster", lambda *a: cluster)
+    if unsafe:
+        with pytest.raises(RuntimeError, match="APIM-only"):
+            runtime.apply(config, state)
+    else:
+        assert runtime.apply(config, state)["gatewayIp"] == "8.8.4.4"
+
+
 def test_managed_gateway_satisfies_namespace_seccomp_requirement(inputs):
     items = render(*inputs)["items"]
     namespace = next(o for o in items if o["kind"] == "Namespace")

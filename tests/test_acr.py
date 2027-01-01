@@ -111,6 +111,27 @@ def test_existing_images_are_rescanned_without_starting_pool(builds):
     assert len([args for args in commands if args[:2] == ["trivy", "image"]]) == 2
 
 
+def test_public_builds_use_hosted_tasks_without_a_private_pool(builds):
+    config, registry, _, calls, directory = builds
+    config["network"] = {"privateNetworkingEnabled": False}
+    registry["buildAgentPoolName"] = ""
+    images = lab.build_images(config, registry)
+    commands = [args for args, _ in calls]
+    assert len(images) == 2
+    assert json.loads((directory / "images.json").read_text()) == images
+    remote = [args for args in commands if args[:3] == ["az", "acr", "build"]]
+    assert len(remote) == 2 and all("--agent-pool" not in args for args in remote)
+    assert not any(args[:3] == ["az", "acr", "agentpool"] for args in commands)
+    assert len([args for args in commands if args[:2] == ["trivy", "image"]]) == 2
+
+
+def test_private_builds_still_require_a_private_pool(builds):
+    config, registry, _, _, _ = builds
+    registry["buildAgentPoolName"] = ""
+    with pytest.raises(lab.LabError, match="private ACR"):
+        lab.build_images(config, registry)
+
+
 def test_scan_failure_identifies_report_and_preserves_scanner_error(builds):
     config, registry, options, _, directory = builds
     options["fail_scan"] = True
@@ -169,8 +190,10 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     acr = templates["acr"]
     registry = resources(acr, "Microsoft.ContainerRegistry/registries")[0]["properties"]
     assert registry["networkRuleBypassOptions"] == "None"
-    assert registry["networkRuleSet"]["defaultAction"] == "Deny"
-    assert len(registry["networkRuleSet"]["ipRules"]) == 1
+    assert registry["networkRuleSet"]["defaultAction"] == "[if(parameters('privateNetworkingEnabled'), 'Deny', 'Allow')]"
+    assert "if(parameters('privateNetworkingEnabled')" in registry["networkRuleSet"]["ipRules"]
+    assert "parameters('developerIpAddress')" in registry["networkRuleSet"]["ipRules"]
+    assert resources(acr, "Microsoft.ContainerRegistry/registries/agentPools")[0]["condition"] == "[parameters('privateNetworkingEnabled')]"
     pool = resources(acr, "Microsoft.ContainerRegistry/registries/agentPools")[0]["properties"]
     assert pool["count"] == 1
     assert pool["virtualNetworkSubnetResourceId"] == "[parameters('buildSubnetResourceId')]"
@@ -206,12 +229,13 @@ def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
         assert "uniqueString(parameters('publicIpTag'))" in ip["name"]
     assert "empty(parameters('publicIpTag'))" in nat_ip["properties"]["ipTags"]
     assert "'FirstPartyUsage'" in nat_ip["properties"]["ipTags"]
-    assert aks_ip["condition"] == "[not(empty(parameters('publicIpTag')))]"
-    assert aks_ip["properties"]["ipTags"] == [
-        {"ipTagType": "FirstPartyUsage", "tag": "[variables('publicIpTagValue')]"}
-    ]
+    assert aks_ip["condition"] == "[variables('explicitOutboundIp')]"
+    assert aks["variables"]["explicitOutboundIp"] == "[or(not(parameters('privateNetworkingEnabled')), not(empty(parameters('publicIpTag'))))]"
+    assert "if(empty(parameters('publicIpTag')), createArray()" in aks_ip["properties"]["ipTags"]
+    assert "'FirstPartyUsage'" in aks_ip["properties"]["ipTags"]
     profile = cluster["properties"]["networkProfile"]["loadBalancerProfile"]
-    assert profile.startswith("[if(empty(parameters('publicIpTag')), createObject('managedOutboundIPs'")
+    assert profile.startswith("[if(variables('explicitOutboundIp'), createObject('outboundIPs'")
+    assert "createObject('managedOutboundIPs'" in profile
     assert "createObject('outboundIPs'" in profile
     assert "resourceId('Microsoft.Network/publicIPAddresses'" in profile
     access = next(role for role in resources(aks, "Microsoft.Authorization/roleAssignments")
@@ -220,7 +244,7 @@ def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
     assert "control-plane" in access["properties"]["principalId"]
     assert any("publicIPAddresses" in dependency and "roleAssignments" in dependency
                for dependency in cluster["dependsOn"])
-    assert all(not pool["enableNodePublicIP"] for pool in cluster["properties"]["agentPoolProfiles"])
+    assert all("'enableNodePublicIP', false" in pool for pool in cluster["properties"]["agentPoolProfiles"])
 
 
 def test_first_party_tags_add_only_a_missing_leading_slash(templates):

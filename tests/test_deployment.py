@@ -42,6 +42,54 @@ def configuration():
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_public_networking_requires_developer_and_ignores_private_address_fields(self):
+        config = configuration()
+        config["network"] = {"privateNetworkingEnabled": False}
+        lab.validate_config(config)
+        config["apim"]["skuName"] = "PremiumV2"
+        with self.assertRaisesRegex(lab.LabError, "Public networking requires APIM Developer"):
+            lab.validate_config(config)
+        config["network"]["privateNetworkingEnabled"] = "false"
+        with self.assertRaisesRegex(lab.LabError, "boolean"):
+            lab.validate_config(config)
+
+    def test_network_mode_cannot_be_changed_in_an_existing_group(self):
+        for old, new in (("private", False), ("public", True), (None, False)):
+            config = configuration()
+            config["network"]["privateNetworkingEnabled"] = new
+            tags = {"workshop": lab.OWNER_TAG, "environment": "test"}
+            if old:
+                tags["networking"] = old
+            with self.subTest(old=old, new=new), patch.object(lab, "az_json", side_effect=[True, {"tags": tags}]):
+                with self.assertRaisesRegex(lab.LabError, "new resource group"):
+                    lab.check_group(config, create=True)
+
+    def test_new_public_group_records_mode_for_reruns(self):
+        config = configuration()
+        config["network"]["privateNetworkingEnabled"] = False
+        with patch.object(lab, "az_json", side_effect=[False, {}]) as azure:
+            lab.check_group(config, create=True)
+        self.assertIn("networking=public", azure.call_args.args)
+        with patch.object(lab, "az_json", side_effect=[True, {"tags": lab.expected_tags(config)}]):
+            lab.check_group(config)
+
+    def test_public_apim_component_loads_aks_gateway_output(self):
+        config = configuration()
+        config["network"]["privateNetworkingEnabled"] = False
+        with patch.object(lab, "outputs", return_value={}) as outputs:
+            self.assertIn("aks", lab.dependencies(config, "apim"))
+        self.assertIn("aks", [call.args[1] for call in outputs.call_args_list])
+
+    def test_public_sql_never_allows_the_all_azure_services_firewall_address(self):
+        config = configuration()
+        config["network"]["privateNetworkingEnabled"] = False
+        for address in ("0.0.0.0", "10.0.0.1", "", "not-an-ip"):
+            deps = {"network": {"privateNetworkingEnabled": False}, "aks": {"outboundIpAddress": address}}
+            with self.subTest(address=address), patch.object(lab, "dependencies", return_value=deps), patch.object(lab, "az") as azure:
+                with self.assertRaisesRegex(lab.LabError, "outboundIpAddress"):
+                    lab.deploy_component(config, "local.bicepparam", "sql")
+                azure.assert_not_called()
+
     def private_link_fixture(self):
         config = configuration()
         config["apim"]["skuName"] = "PremiumV2"

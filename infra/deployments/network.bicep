@@ -2,7 +2,9 @@ import { WorkshopConfig } from '../config.bicep'
 param config WorkshopConfig
 param dependencies object = {}
 
-module network '../network/main.bicep' = {
+var privateNetworkingEnabled = config.network.?privateNetworkingEnabled ?? true
+
+module network '../network/main.bicep' = if (privateNetworkingEnabled) {
   name: 'network-resources'
   params: {
     namePrefix: config.deployment.namePrefix
@@ -23,15 +25,16 @@ module network '../network/main.bicep' = {
 }
 
 output result object = {
+  privateNetworkingEnabled: privateNetworkingEnabled
   apimSkuName: config.apim.skuName
-  virtualNetworkResourceId: network.outputs.virtualNetworkResourceId
-  aksSubnetId: network.outputs.aksSubnetResourceId
-  apimSubnetId: network.outputs.apimSubnetResourceId
-  privateEndpointSubnetId: network.outputs.privateEndpointSubnetResourceId
-  buildSubnetId: network.outputs.buildSubnetResourceId
-  sqlPrivateDnsZoneResourceId: network.outputs.sqlPrivateDnsZoneResourceId
-  acrPrivateDnsZoneResourceId: network.outputs.acrPrivateDnsZoneResourceId
-  aksSubnetPrefix: network.outputs.aksSubnetPrefix
-  apimSubnetPrefix: network.outputs.apimSubnetPrefix
-  privateEndpointSubnetPrefix: network.outputs.privateEndpointSubnetPrefix
+  virtualNetworkResourceId: privateNetworkingEnabled ? network!.outputs.virtualNetworkResourceId : ''
+  aksSubnetId: privateNetworkingEnabled ? network!.outputs.aksSubnetResourceId : ''
+  apimSubnetId: privateNetworkingEnabled ? network!.outputs.apimSubnetResourceId : ''
+  privateEndpointSubnetId: privateNetworkingEnabled ? network!.outputs.privateEndpointSubnetResourceId : ''
+  buildSubnetId: privateNetworkingEnabled ? network!.outputs.buildSubnetResourceId : ''
+  sqlPrivateDnsZoneResourceId: privateNetworkingEnabled ? network!.outputs.sqlPrivateDnsZoneResourceId : ''
+  acrPrivateDnsZoneResourceId: privateNetworkingEnabled ? network!.outputs.acrPrivateDnsZoneResourceId : ''
+  aksSubnetPrefix: privateNetworkingEnabled ? network!.outputs.aksSubnetPrefix : ''
+  apimSubnetPrefix: privateNetworkingEnabled ? network!.outputs.apimSubnetPrefix : ''
+  privateEndpointSubnetPrefix: privateNetworkingEnabled ? network!.outputs.privateEndpointSubnetPrefix : ''
 }

@@ -23,6 +23,8 @@ param config = {
   }
   network: {
     ...base.config.network
+    // Set false with APIM Developer for a new public-endpoint lab.
+    privateNetworkingEnabled: true
     // Empty disables tagging. Otherwise use your approved allocation tag and regions.
     publicIpTag: ''
     publicIpTagAllowedLocations: ['centralus', 'eastus', 'eastus2']
