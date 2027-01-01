@@ -19,15 +19,14 @@ managed identity, and scoped role-assignment permissions. SQL bootstrap requires
 the configured Entra SQL administrator, not merely Azure resource Contributor.
 
 Check regional AKS versions/VM quota, selected APIM SKU availability, AFD/WAF costs,
-ACR Premium/Tasks availability and quota, SQL, and SRE Agent availability
-before starting. With private networking, the managed build pool is a preview
-feature supported in Central US.
+ACR Premium/Tasks agent-pool availability and quota, SQL, and SRE Agent availability
+before starting. The managed build pool is a preview feature supported in Central US.
 APIM can take a long
 time to provision; don't delete/recreate it because its operation is still running.
 SRE Agent can incur baseline charges with no agent logic configured.
 Build-pool compute is billed while allocated, and its NAT gateway/public IP have
 ongoing costs even when the pool is scaled to zero.
-In private mode APIM shares that explicit outbound NAT; every custom subnet disables default outbound
+APIM shares that explicit outbound NAT; every subnet disables default outbound
 access to comply with the subscription's network policy.
 
 ```bash
@@ -58,36 +57,6 @@ service-specific proxies. Confirm the service-observed address; rotating proxy
 egress cannot be made reliable with a single-IP rule. Use an approved stable
 deployment path instead of expanding firewalls to arbitrary ranges.
 
-## Public networking option
-
-For the simplified lab, follow the [README public-mode quickstart](../README.md#choose-the-networking-mode).
-Use `public.example.bicepparam` as the starting point for a separate ignored file,
-a new resource group, and a new name prefix. Set
-`config.network.privateNetworkingEnabled: false` and `config.apim.skuName: 'Developer'`.
-Do not change the existing private lab's file. Pass the new file explicitly as
-`PARAMS=infra/parameters/public.local.bicepparam` to every Make command below.
-
-APIM has no VNet injection. Its [dedicated public IPs](https://learn.microsoft.com/azure/api-management/api-management-howto-ip-addresses)
-are used by the public AKS gateway's source rules; v2 APIM tiers do not provide
-the deterministic outbound IPs required by this mode. The gateway and AKS egress
-each have an allocated static public IP. SQL allows AKS egress and the developer
-IP, without the all-Azure-services rule. SQL still uses TLS, Entra workload
-identity, and per-database grants. ACR is public but authenticated; builds use
-hosted ACR Tasks without an agent pool. AKS manages its node network, and pod
-isolation still separates the two services.
-
-This removes all custom private endpoints, DNS, VNet injection, NAT, and build
-subnets. It does **not** remove AKS's underlying networking. CIDRs and reserved
-private IP fields inherited from the base are unused except pod/service CIDRs
-and the cluster DNS service IP. Private networking remains the default.
-The launcher records the networking mode on the resource group and rejects
-changing it; incremental deployment is not a private-to-public migration.
-
-Public APIM's FDID header policy is spoofable without source-network protection.
-Public APIM-to-AKS HTTP is unencrypted. Both are explicit disposable-lab
-tradeoffs, not production security. No Azure deployment of public mode has been
-validated yet; verify the checks below before calling it a working live lab.
-
 ## Temporary anonymous API access
 
 Caller authentication is deferred for this lab. No API app registration,
@@ -95,9 +64,8 @@ subscription key, or bearer token is required by deployment, smoke checks, or
 traffic generation. The tooling does not send caller credentials.
 
 Anyone who can reach the public Front Door endpoint can read stock and submit
-adjustments. Use disposable lab data only. In private mode, network restrictions
-and the exact FDID check protect direct APIM access, but do not authenticate
-callers through AFD. Public mode retains only the spoofable FDID header policy.
+adjustments. Use disposable lab data only. The AFD-only NSG and exact FDID check
+still protect direct APIM access, but do not authenticate callers through AFD.
 Business operations share an approximate per-API limit of 60 requests per minute;
 the exact health-probe operation is excluded so traffic cannot consume its quota.
 Other callers can consume this shared quota; rate limiting is not access control.
@@ -146,7 +114,7 @@ deployment. HTTPS for private ingress remains deferred.
 Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.
 
-With private networking, set `config.apim.skuName` to `Developer` or `PremiumV2` in local parameters.
+Set `config.apim.skuName` to `Developer` or `PremiumV2` in local parameters.
 Developer keeps the public HTTPS origin restricted by the Front Door NSG rule.
 Premium v2 uses a dedicated APIM-delegated subnet (minimum /27, default /24) and
 internal VNet injection. The launcher first creates the Front Door profile,
@@ -176,15 +144,13 @@ The composed ARM what-if previews final resource configuration; it does not run
 Private Link approval or public-access lockdown. Use `make deploy` for end-to-end
 orchestration, not a direct deployment of the composed Bicep template.
 
-In private mode, images build and push in Azure using `az acr build --agent-pool build`. Only
+Images build and push in Azure using `az acr build --agent-pool build`. Only
 committed `services/` sources are uploaded, not local ignored files or lab
 parameters. The pool uses a dedicated VNet subnet/private registry endpoint,
 not a broader public registry allowlist. Its outbound-only NAT supports base
 image and package downloads; this is managed ACR compute, not internal CI setup.
 The launcher needs ACR Tasks permissions as well as registry access; the ACR
 module grants the configured developer scoped Tasks Contributor and AcrPush.
-Public mode uses the same committed source export, build, scan, and immutable
-digest pipeline, but omits `--agent-pool` and all agent-pool management calls.
 
 After push, local Trivy scans the exact registry digests using
 `--image-src remote`; no Docker login, daemon, pull, or push is used locally.
@@ -203,7 +169,7 @@ download tools and native Python build dependencies are removed from the runtime
 image. The HIGH/CRITICAL gate applies to the complete resulting image, not just
 the base image.
 
-In private mode, ACR requires one instance when provisioning the build pool; `deploy-acr` then
+ACR requires one instance when provisioning the build pool; `deploy-acr` then
 scales it to zero. Image builds scale it to one only for new builds and return it
 to zero on success or handled failure. Do not run builds concurrently. After an
 abrupt process termination, inspect active ACR runs before manually scaling the
@@ -250,18 +216,11 @@ commits; rebuild from a new commit when source changes.
 
 Use `make smoke` without a token after deployment.
 Confirm stock reads, stock adjustments, and SQL-backed readiness work. Verify the
-gateway has the configured private address (private mode) or allocated public
-address restricted to APIM `/32`s (public mode). Catalog has no public entry point.
+gateway has a private address only and Catalog has no public entry point.
 
 Run negative checks from an appropriate test host:
 
-- Private mode: direct APIM access with a forged matching FDID must be rejected by network rules.
-- Public mode: direct AKS gateway access from outside APIM must be rejected.
-  Direct APIM calls with missing/wrong FDID must fail; a matching forged header
-  is an acknowledged bypass, not a successful isolation check.
-- Public mode: SQL must contain only the developer and AKS outbound IP firewall
-  rules, with no `0.0.0.0` rule. Confirm workload SQL connectivity and negative
-  access from another source. ACR anonymous pulls must still fail.
+- Direct APIM access with a forged matching FDID must be rejected by network rules.
 - Requests through another AFD profile must fail the exact FDID check.
 - Token-free stock reads/adjustments must succeed through the intended AFD endpoint;
   caller rejection checks are deferred until authentication is restored.

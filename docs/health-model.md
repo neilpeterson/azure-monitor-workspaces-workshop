@@ -9,12 +9,12 @@ checks health-model configuration and provider availability before creating
 resources. `make what-if` includes the model in its composed resource preview,
 but cannot run application readiness or smoke checks.
 
-The primitive entry point is `infra/health-model/main.bicep`; its
-`enableHealthModel` defaults to `false` for direct module callers. The full
-deployment explicitly enables it. `model.bicep` is the internal implementation.
-Disabling a primitive module in an incremental deployment does **not** delete
-an existing model or web test. Component-only deployment retains its explicit
-`ENABLE_HEALTH_MODEL=1` flag.
+The entry point is `infra/health-model/main.bicep`, which maps the shared lab
+configuration onto `model.bicep`, the implementation. Opt-in is enforced by the
+launcher: component-only deployment requires the explicit `ENABLE_HEALTH_MODEL=1`
+flag. Compiling or deploying the template directly has no such gate. Leaving the
+model out of a later incremental deployment does **not** delete an existing
+model or web test.
 
 ## Configuration and commands
 
@@ -127,16 +127,20 @@ Health-model service access to private-only workspaces must be verified before
 making that change. SRE Agent platform logging is separate from this app exporter;
 do not weaken this AppInsights resource to accommodate a key-only integration.
 
-### Primitive module contracts
+### Module contracts
 
-All modules target the current resource group. Wrappers map shared configuration
-and dependency outputs into these inputs; modules do not read a shared config.
+All modules target the current resource group. Each component's `main.bicep` takes
+the shared typed `config`, plus a `dependencies` object holding the `result`
+outputs of earlier components when it needs any, and returns one `result` object.
 
-| Module | Inputs | Outputs |
+| Module | Reads from `dependencies` | `result` |
 | --- | --- | --- |
-| `monitoring/main.bicep` | Required strings `location`, `workspaceName`, `applicationInsightsName`; `tags` object = `{}`; `retentionInDays` int = `30` | Strings `workspaceResourceId`, `workspaceCustomerId`, `applicationInsightsResourceId`, `applicationInsightsName`, `applicationInsightsAppId`, `applicationInsightsConnectionString` |
-| `monitoring/publisher.bicep` | Required strings `applicationInsightsName`, `principalId` (managed identity object/principal ID, **not client ID**) | String `roleAssignmentResourceId` |
-| `health-model/main.bicep` | Required strings `location`, `healthModelName`, `frontDoorUrl`, `webTestLocation`, `workspaceName`, `applicationInsightsName`, `frontDoorName`, `apimName`, `aksName`, `sqlServerName`, `inventoryDatabaseName`, `catalogDatabaseName`; `settings` object = `{}`; `enableHealthModel` bool = `false`; `kubernetesNamespace` = `inventory`; `inventoryServiceName` = `inventory-api`; `catalogServiceName` = `catalog-api`; `inventoryRoleName` = `inventory-api`; `catalogRoleName` = `catalog-api`; `tags` object = `{}` | Bool `enabled`; strings `healthModelResourceId`, `healthModelPrincipalId`, `syntheticTestName` (empty when disabled) |
+| `monitoring/main.bicep` | None | `workspaceName`, `location`, `workspaceResourceId`, `applicationInsightsName`, `applicationInsightsAppId`, `applicationInsightsConnectionString` |
+| `health-model/main.bicep` | `monitoring`, `aks`, `sql`, `afd`, `apim` | `name`, `resourceId`, `principalId`, `syntheticTestName` |
+
+`monitoring/publisher.bicep` is a helper, not a component. It takes
+`applicationInsightsName` and `principalId` (managed identity object/principal
+ID, **not client ID**) and has no outputs.
 
 The connection string is non-secret routing metadata only because local auth is
 disabled. Do not apply that assumption to a separate key-authenticated resource.
@@ -305,8 +309,8 @@ az bicep build --file infra/health-model/main.bicep --stdout >/dev/null
 python3 -m unittest discover -s tests -p 'test_health_model*.py'
 ```
 
-Bicep validates ARM properties/types. Tests check the opt-in boundary and graph
-isolation. KQL was checked against published table schemas but **not executed
+Bicep validates ARM properties/types. Tests check the launcher's opt-in boundary and
+graph isolation. KQL was checked against published table schemas but **not executed
 against a live workspace**; source ingestion and actual exporter naming remain
 mandatory live acceptance checks. The templates contain no health-model API
 blocker; live availability and Milestone B demonstration remain unverified.

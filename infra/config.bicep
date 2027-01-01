@@ -18,7 +18,6 @@ type WorkshopConfig = {
     principalObjectId: string
   }
   network: {
-    privateNetworkingEnabled: bool?
     publicIpTag: string?
     publicIpTagAllowedLocations: string[]?
     vnetAddressPrefix: string
@@ -33,12 +32,17 @@ type WorkshopConfig = {
     podCidr: string
   }
   aks: {
+    @minLength(4)
     kubernetesVersion: string
     adminGroupObjectIds: string[]
     nodeVmSize: string
+    @minValue(2)
+    @maxValue(10)
     nodeCount: int
   }
   monitoring: {
+    @minValue(30)
+    @maxValue(730)
     retentionInDays: int
   }
   sqlAdmin: {
@@ -55,6 +59,7 @@ type WorkshopConfig = {
   sreAgent: {
     name: string
     location: string
+    @minLength(1)
     modelProvider: string
     operatorObjectId: string
   }
@@ -74,3 +79,10 @@ type WorkshopConfig = {
     }?
   }
 }
+
+@export()
+@description('Ownership tags for every lab resource. The launcher checks workshop and environment before changing a resource group.')
+func labTags(config WorkshopConfig) object => union(config.tags, {
+  workshop: 'aks-health-model-lab'
+  environment: config.deployment.environmentName
+})

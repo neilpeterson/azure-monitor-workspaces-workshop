@@ -27,39 +27,18 @@ Superseded IPs are not automatically deleted by incremental deployments.
 
 Premium v2 networking is also a **source change awaiting fresh live validation**;
 the historical count above describes Developer mode. `config.apim.skuName` selects
-Developer/external VNet or PremiumV2/internal VNet when private networking is enabled. Premium v2 adds an APIM subnet
+Developer/external VNet or PremiumV2/internal VNet. Premium v2 adds an APIM subnet
 delegation and a Front Door-managed private endpoint connection to APIM's Gateway.
 The managed endpoint is not a new customer-owned NIC/public IP in the lab group.
 `make deploy` handles approval and public-network-access lockdown; the exact FDID
 policy remains in both modes. No extra lab-VNet private DNS zone is needed for
 Front Door's managed Private Link connection.
 
-## Optional public networking
-
-`config.network.privateNetworkingEnabled: false` selects the simpler public
-topology for a **new** resource group. Its resources have **not been verified in
-Azure**; the count/date above remain historical private-mode evidence.
-
-| Area | Difference from the private inventory below |
-| --- | --- |
-| APIM | Developer, `virtualNetworkType: None`, public HTTPS, same FDID policy. No APIM subnet or NSG; a forged matching header can bypass Front Door. |
-| AKS gateway | Fixed Standard public IP in the lab group; source `/32` rules admit only APIM's dedicated public IPs. HTTP remains a lab-only exception. |
-| AKS outbound | Fixed Standard public IP in the lab group, used by the SQL firewall. Control-plane Network Contributor assignments are scoped to the two public IPs. |
-| SQL | No private endpoint, NIC, or private DNS. Public firewall admits only developer and AKS outbound IPs; Entra-only authentication and TLS remain. |
-| ACR | Premium authenticated public registry, no anonymous/admin access. No IP restriction, private endpoint/NIC, or dedicated build pool; hosted ACR Tasks build both images. |
-| Custom network | No shared application VNet, four custom subnets, associated NSGs, NAT gateway/IP, or private DNS zones/links. AKS still manages its underlying network. |
-| Other resources | Front Door/WAF, monitoring, identities, two databases, health model/test, and SRE Agent remain. |
-
-The `workshop-network` deployment records empty private-resource IDs and the
-selected mode; it creates no network resources in public mode. A resource-group
-tag records the mode so the launcher rejects in-place conversions. Changing a
-condition in incremental Bicep does not delete old resources; use a fresh group.
-
 ## Lab resource group
 
 Names are placeholders; paths separated by `/` identify parent/child relationships.
 Platform-created resources are identified explicitly and are not necessarily
-declared directly in Bicep. The table below describes private networking.
+declared directly in Bicep.
 
 | Resource name (masked) | Type | Purpose / owner |
 | --- | --- | --- |

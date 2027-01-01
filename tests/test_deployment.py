@@ -42,53 +42,31 @@ def configuration():
 
 
 class DeploymentTests(unittest.TestCase):
-    def test_public_networking_requires_developer_and_ignores_private_address_fields(self):
-        config = configuration()
-        config["network"] = {"privateNetworkingEnabled": False}
-        lab.validate_config(config)
-        config["apim"]["skuName"] = "PremiumV2"
-        with self.assertRaisesRegex(lab.LabError, "Public networking requires APIM Developer"):
-            lab.validate_config(config)
-        config["network"]["privateNetworkingEnabled"] = "false"
-        with self.assertRaisesRegex(lab.LabError, "boolean"):
-            lab.validate_config(config)
-
-    def test_network_mode_cannot_be_changed_in_an_existing_group(self):
-        for old, new in (("private", False), ("public", True), (None, False)):
-            config = configuration()
-            config["network"]["privateNetworkingEnabled"] = new
-            tags = {"workshop": lab.OWNER_TAG, "environment": "test"}
-            if old:
-                tags["networking"] = old
-            with self.subTest(old=old, new=new), patch.object(lab, "az_json", side_effect=[True, {"tags": tags}]):
-                with self.assertRaisesRegex(lab.LabError, "new resource group"):
-                    lab.check_group(config, create=True)
-
-    def test_new_public_group_records_mode_for_reruns(self):
+    def test_old_public_labs_cannot_be_deployed_but_can_be_exercised_and_destroyed(self):
         config = configuration()
         config["network"]["privateNetworkingEnabled"] = False
-        with patch.object(lab, "az_json", side_effect=[False, {}]) as azure:
-            lab.check_group(config, create=True)
-        self.assertIn("networking=public", azure.call_args.args)
-        with patch.object(lab, "az_json", side_effect=[True, {"tags": lab.expected_tags(config)}]):
+        for component in ("all", *lab.COMPONENTS):
+            with self.subTest(component=component), self.assertRaisesRegex(lab.LabError, "no longer supported"):
+                lab.validate_config(config, component)
+        lab.validate_config(config, "context")
+        tags = {"workshop": lab.OWNER_TAG, "environment": "test", "networking": "public"}
+        with patch.object(lab, "az_json", side_effect=[True, {"tags": tags}] * 2):
             lab.check_group(config)
+            with self.assertRaisesRegex(lab.LabError, "new resource group"):
+                lab.check_group(configuration(), create=True)
 
-    def test_public_apim_component_loads_aks_gateway_output(self):
-        config = configuration()
-        config["network"]["privateNetworkingEnabled"] = False
-        with patch.object(lab, "outputs", return_value={}) as outputs:
-            self.assertIn("aks", lab.dependencies(config, "apim"))
-        self.assertIn("aks", [call.args[1] for call in outputs.call_args_list])
+    def test_dependencies_are_omitted_when_a_component_has_none(self):
+        seen = []
 
-    def test_public_sql_never_allows_the_all_azure_services_firewall_address(self):
-        config = configuration()
-        config["network"]["privateNetworkingEnabled"] = False
-        for address in ("0.0.0.0", "10.0.0.1", "", "not-an-ip"):
-            deps = {"network": {"privateNetworkingEnabled": False}, "aks": {"outboundIpAddress": address}}
-            with self.subTest(address=address), patch.object(lab, "dependencies", return_value=deps), patch.object(lab, "az") as azure:
-                with self.assertRaisesRegex(lab.LabError, "outboundIpAddress"):
-                    lab.deploy_component(config, "local.bicepparam", "sql")
-                azure.assert_not_called()
+        def azure_call(*args):
+            if args[:2] == ("bicep", "build-params"):
+                return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
+            seen.append(json.loads(Path(args[args.index("--parameters") + 1][1:]).read_text())["parameters"])
+            return "{}"
+
+        with patch.object(lab, "parameter_binding", return_value=Path("monitoring.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
+            lab.deploy_component(configuration(), "lab.bicepparam", "monitoring")
+        self.assertEqual(seen, [{}])
 
     def private_link_fixture(self):
         config = configuration()
@@ -427,15 +405,10 @@ class DeploymentTests(unittest.TestCase):
                 self.assertIn("--execute", arguments)
                 self.assertIn("https://lab.example.test", arguments)
 
-    def test_health_opt_in_reaches_template(self):
-        assignments = {}
-
+    def test_health_model_deploy_reports_but_what_if_does_not(self):
         def azure_call(*args):
             if args[:2] == ("bicep", "build-params"):
                 return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
-            for arg in args:
-                if isinstance(arg, str) and arg.startswith("@"):
-                    assignments.update(json.loads(Path(arg[1:]).read_text())["parameters"])
             return "{}"
 
         with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call), patch.object(lab, "health_report") as report, patch.object(lab, "annotate_health") as annotate:
@@ -447,7 +420,6 @@ class DeploymentTests(unittest.TestCase):
             lab.deploy_component(configuration(), "lab.bicepparam", "health-model", what_if=True)
             report.assert_not_called()
             annotate.assert_not_called()
-        self.assertEqual(assignments["enableHealthModel"], {"value": True})
 
     def test_health_settings_reject_bad_thresholds_and_preserve_defaults(self):
         config = configuration()

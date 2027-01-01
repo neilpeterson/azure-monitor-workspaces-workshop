@@ -112,11 +112,10 @@ def value_at(config, path):
 
 
 def validate_config(config, component="all"):
-    private_networking = config.get("network", {}).get("privateNetworkingEnabled", True)
-    if type(private_networking) is not bool:
-        raise LabError("network.privateNetworkingEnabled must be a boolean")
-    if not private_networking and config.get("apim", {}).get("skuName", "Developer") != "Developer":
-        raise LabError("Public networking requires APIM Developer for a dedicated outbound IP")
+    # "context" is every command that does not deploy; an old public lab can still be exercised and destroyed.
+    if component != "context" and config.get("network", {}).get("privateNetworkingEnabled", True) is not True:
+        raise LabError("Public networking is no longer supported; remove network.privateNetworkingEnabled "
+                       "and deploy to a new resource group")
     fields = [
         "deployment.subscriptionId", "deployment.tenantId", "deployment.location",
         "deployment.resourceGroupName", "deployment.namePrefix",
@@ -196,11 +195,11 @@ def validate_config(config, component="all"):
             except (ValueError, TypeError) as exc:
                 raise LabError("AKS admin group IDs must be UUIDs") from exc
     if "apim" in selected and config["apim"].get("backendTransport") != "http":
-        raise LabError("This lab implements HTTP to AKS; HTTPS remains an explicit follow-up")
+        raise LabError("This lab implements private HTTP to AKS; HTTPS remains an explicit follow-up")
     if selected & {"network", "afd", "apim"}:
         if config.get("apim", {}).get("skuName", "Developer") not in ("Developer", "PremiumV2"):
             raise LabError("apim.skuName must be Developer or PremiumV2")
-    if "network" in selected and private_networking:
+    if "network" in selected:
         try:
             network = config["network"]
             vnet = ipaddress.ip_network(network["vnetAddressPrefix"])
@@ -369,8 +368,7 @@ def scope(config):
 
 
 def expected_tags(config):
-    return {**config["tags"], "workshop": OWNER_TAG, "environment": config["deployment"]["environmentName"],
-            "networking": "private" if config.get("network", {}).get("privateNetworkingEnabled", True) else "public"}
+    return {**config["tags"], "workshop": OWNER_TAG, "environment": config["deployment"]["environmentName"]}
 
 
 def check_group(config, *, create=False):
@@ -386,8 +384,8 @@ def check_group(config, *, create=False):
     tags = group.get("tags") or {}
     if tags.get("workshop") != OWNER_TAG or tags.get("environment") != deployment["environmentName"]:
         raise LabError("Resource group is not owned by this workshop/environment; refusing to modify it")
-    if tags.get("networking", "private") != expected_tags(config)["networking"]:
-        raise LabError("Changing networking mode requires a new resource group; in-place conversion is not supported")
+    if create and tags.get("networking") == "public":
+        raise LabError("This resource group holds a public-networking lab; deploy to a new resource group instead")
     return group
 
 
@@ -404,15 +402,16 @@ def outputs(config, component):
     if properties.get("provisioningState") != "Succeeded":
         raise LabError(f"{component} deployment is not Succeeded; inspect it before continuing")
     values = {key: item["value"] for key, item in (properties.get("outputs") or {}).items()}
-    # Wrappers expose a single object so module contracts remain decoupled.
+    # Every component template exposes a single result object.
     return values.get("result", values)
 
 
 def dependencies(config, component):
-    names = DEPENDENCIES[component]
-    if component == "apim" and not config.get("network", {}).get("privateNetworkingEnabled", True):
-        names += ("aks",)
-    return {name: outputs(config, name) for name in names}
+    return {name: outputs(config, name) for name in DEPENDENCIES[component]}
+
+
+def component_template(component):
+    return Path("main.bicep") if component == "main" else Path(component) / "main.bicep"
 
 
 def write_private(path, text):
@@ -427,13 +426,13 @@ def parameter_binding(params, component):
     folder = ROOT / "infra/parameters/.generated"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / f"{component}.bicepparam"
-    template = ROOT / "infra/deployments" / f"{component}.bicep"
-    if not template.is_file():
+    template = component_template(component)
+    if not (ROOT / "infra" / template).is_file():
         raise LabError(f"No deployable template for {component}")
     source = os.path.relpath(Path(params).resolve(), folder)
     if any(char in source for char in ("'", "\n", "\r", "\\")):
         raise LabError("Parameter file path contains unsupported Bicep string characters")
-    write_private(target, f"using '../../deployments/{component}.bicep'\nextends '{source}'\n")
+    write_private(target, f"using '../../{template.as_posix()}'\nextends '{source}'\n")
     return target
 
 
@@ -544,16 +543,7 @@ def complete_private_link(config, apim, afd, *, attempts=360, interval=10):
 def deploy_component(config, params, component, *, what_if=False):
     validate_config(config, "all" if component == "main" else component)
     deps = {} if component == "main" else dependencies(config, component)
-    private_networking = config.get("network", {}).get("privateNetworkingEnabled", True)
-    if "network" in deps and deps["network"].get("privateNetworkingEnabled", True) != private_networking:
-        raise LabError("Networking mode differs from the deployed network; use a new resource group")
-    if not private_networking and component in ("sql", "apim"):
-        key = "outboundIpAddress" if component == "sql" else "gatewayPublicIpAddress"
-        try:
-            if not ipaddress.IPv4Address(deps["aks"][key]).is_global:
-                raise ValueError("not a public IPv4 address")
-        except (KeyError, ValueError, TypeError) as exc:
-            raise LabError(f"Public {component} requires a valid AKS {key}; deploy AKS first") from exc
+    private_link = component == "apim" and config["apim"].get("skuName") == "PremiumV2"
     binding = parameter_binding(params, component)
     # Type-check the final inherited parameter assignments before any deployment.
     compiled = az_json("bicep", "build-params", "--file", binding, "--stdout")
@@ -563,10 +553,9 @@ def deploy_component(config, params, component, *, what_if=False):
         parameter_path = Path(temporary) / "parameters.json"
         parameters = json.loads(compiled["parametersJson"])
         assignments = parameters["parameters"]
-        assignments["dependencies"] = {"value": deps}
-        if component == "health-model":
-            assignments["enableHealthModel"] = {"value": True}
-        if component == "apim" and private_networking and config["apim"].get("skuName") == "PremiumV2":
+        if deps:
+            assignments["dependencies"] = {"value": deps}
+        if private_link:
             assignments["disablePublicNetworkAccess"] = {"value": apim_public_access_disabled(config, deps)}
         write_private(template_path, compiled["templateJson"])
         write_private(parameter_path, json.dumps(parameters))
@@ -577,14 +566,13 @@ def deploy_component(config, params, component, *, what_if=False):
     if what_if:
         print(result)
     else:
-        if component == "apim" and private_networking and config["apim"].get("skuName") == "PremiumV2":
+        if private_link:
             complete_private_link(config, outputs(config, "apim"), deps["afd"])
         if component == "acr":
             registry = outputs(config, "acr")
-            if registry.get("buildAgentPoolName"):
-                az("acr", "agentpool", "update", "--registry", registry["registryName"],
-                   "--name", registry["buildAgentPoolName"], "--count", "0",
-                   "--subscription", config["deployment"]["subscriptionId"])
+            az("acr", "agentpool", "update", "--registry", registry["registryName"],
+               "--name", registry["buildAgentPoolName"], "--count", "0",
+               "--subscription", config["deployment"]["subscriptionId"])
         if component == "health-model":
             health_report(config)
             annotate_health(config, "Health model deployment completed")
@@ -598,14 +586,9 @@ def local_check():
         raise LabError("No infrastructure templates found")
     for path in templates:
         az("bicep", "build", "--file", path, "--stdout")
-    for component in DEPENDENCIES:
-        if (ROOT / "infra/deployments" / f"{component}.bicep").exists():
-            binding = parameter_binding(ROOT / "infra/parameters/base.bicepparam", component)
-            az("bicep", "build-params", "--file", binding, "--stdout")
-    if (ROOT / "infra/deployments/main.bicep").exists():
-        for example in ("base.bicepparam", "public.example.bicepparam"):
-            binding = parameter_binding(ROOT / "infra/parameters" / example, "main")
-            az("bicep", "build-params", "--file", binding, "--stdout")
+    for component in (*COMPONENTS, "main"):
+        binding = parameter_binding(ROOT / "infra/parameters/lab.example.bicepparam", component)
+        az("bicep", "build-params", "--file", binding, "--stdout")
     run_tests()
     run(["git", "diff", "--check"], timeout=30)
     print("Bicep templates/parameter bindings, services, and deployment/runtime tests passed.")
@@ -647,16 +630,12 @@ def build_images(config, registry):
     name = registry["registryName"]
     server = registry["loginServer"]
     pool = registry.get("buildAgentPoolName")
-    private_networking = config.get("network", {}).get("privateNetworkingEnabled", True)
-    if private_networking and not pool:
+    if not pool:
         raise LabError("Redeploy network and acr to provision the private ACR build agent pool")
-    if not private_networking and pool:
-        raise LabError("Public networking cannot reuse a private build pool; select the new public lab")
     subscription = config["deployment"]["subscriptionId"]
     pool_args = ("--registry", name, "--name", pool, "--subscription", subscription)
     images = {}
     pool_started = False
-    context_ready = False
     with tempfile.TemporaryDirectory(prefix="lab-acr-") as temporary:
         directory = Path(temporary)
         context = directory / "source"
@@ -671,8 +650,8 @@ def build_images(config, registry):
                 tags = az_json("acr", "repository", "show-tags", "--name", name,
                                "--repository", repository, "--subscription", subscription) if repository in existing else []
                 if commit not in tags:
-                    if not context_ready:
-                        if pool and az_json("acr", "agentpool", "show", *pool_args)["count"] != 0:
+                    if not pool_started:
+                        if az_json("acr", "agentpool", "show", *pool_args)["count"] != 0:
                             raise LabError("Build pool is already active; finish the existing build before retrying")
                         # Export only committed service sources; never upload ignored local files.
                         archive = directory / "source.tar"
@@ -680,13 +659,11 @@ def build_images(config, registry):
                         context.mkdir()
                         with tarfile.open(archive) as source:
                             source.extractall(context, filter="data")
-                        context_ready = True
-                        if pool:
-                            pool_started = True
-                            az("acr", "agentpool", "update", *pool_args, "--count", "1")
+                        pool_started = True
+                        az("acr", "agentpool", "update", *pool_args, "--count", "1")
                     print(f"Building {service} remotely with ACR Tasks for linux/amd64")
                     az("acr", "build", "--registry", name, "--subscription", subscription,
-                       *(("--agent-pool", pool) if pool else ()), "--platform", "linux/amd64",
+                       "--agent-pool", pool, "--platform", "linux/amd64",
                        "--file", context / service / "Dockerfile", "--image", tag, "--timeout", "3600", context)
                 metadata = az_json("acr", "repository", "show", "--name", name, "--image", tag,
                                    "--subscription", subscription)
@@ -844,8 +821,6 @@ def runtime_actions(config, actions, args):
     write_private(config_path, json.dumps(config))
     for action in actions:
         state = {name: outputs(config, name) for name in required[action]}
-        if action in ("apps", "render") and not config.get("network", {}).get("privateNetworkingEnabled", True):
-            state["apim"] = outputs(config, "apim")
         if action == "images":
             build_images(config, state["acr"])
             continue

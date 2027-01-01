@@ -2,23 +2,6 @@
 
 ## Status and review boundary
 
-### Optional public-networking branch
-
-`feature/optional-private-networking` adds a simpler deployment-time mode;
-the private-network implementation remains the default. This is a new isolated
-environment, not a migration of an existing lab.
-
-- [x] Add `config.network.privateNetworkingEnabled` and a public parameter example.
-- [x] Omit custom VNet, private endpoints/DNS, NAT, and private build pool in public mode.
-- [x] Use APIM Developer without VNet injection; retain the FDID header policy
-  with its documented spoofing limitation.
-- [x] Restrict public AKS ingress to APIM IPs and public SQL to AKS outbound/developer IPs.
-- [x] Preserve workload identities, pod isolation, scan gates, and health-model deployment.
-- [ ] Deploy a fresh public lab; verify image builds, API reads/writes, SQL
-  connectivity, APIM-only AKS ingress, denied off-allowlist SQL access, and model signals.
-
-### Previous handoff
-
 **Implementation is integrated on `staging` for user testing, not merged to
 `main`. The previous Developer-mode lab passed public end-to-end reads and
 compensated adjustments. Premium v2 / Private Link is now selected for a fresh
@@ -166,7 +149,7 @@ recommendations are not approval to change the architecture.
 | D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. Only the Developer option retains a public APIM origin; Premium v2 uses Private Link. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
 | D10 | ACCEPTED FOR NOW: private HTTP Gateway API ingress | Use AKS application-routing Gateway API (`approuting-istio`) with an internal load balancer, an HTTP port 80 listener, and an `HTTPRoute` to Inventory. APIM -> gateway -> application traffic is unencrypted; record the lab exception in the control review. Client -> AFD -> APIM remains HTTPS. Investigate HTTPS separately in the TODO / follow-up section. |
 | D11 | SUPERSEDED FOR NOW by D15: personal tokens | Original design used interactive delegated Entra OAuth tokens validated by APIM. Caller authentication is now deferred; revisit the approach in the authentication follow-up. Never store tokens in parameters, source, outputs, or logs. |
-| D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by deployment wrappers. Share the same environment file for full and component deployments; wrappers map only relevant fields to focused resource modules. |
+| D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by every component template. Share the same environment file for full and component deployments; each template reads only the fields it needs. |
 | D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
 | D14 | ACCEPTED: SRE Agent deployment only | Add Azure SRE Agent as an independently deployable infrastructure component and part of full deployment. Provision required identities/diagnostics and operator access only; no custom agent logic, connectors, incident triggers, runbooks, or remediation permissions. |
 | D15 | ACCEPTED FOR NOW: anonymous API callers | Remove API caller authentication and app-registration/token requirements for the initial lab. Public AFD allows anonymous stock reads and adjustments. Keep AFD-only NSG/FDID origin restrictions, WAF, shared per-API rate limiting, and all infrastructure/workload Entra controls. Use disposable data only and restore authentication before non-lab use or sensitive data. |
@@ -238,7 +221,8 @@ infra/
     base.bicepparam       # Tracked placeholders/shared defaults, using none
     local.bicepparam      # Ignored local overrides, extends base
     .generated/          # Ignored template-bound leaf parameter files/output
-  deployments/   # Full/component wrappers sharing the typed config contract
+  config.bicep   # Shared typed config contract and ownership tags
+  main.bicep     # Composes every component for a full what-if
   network/       # VNet, subnets, NSGs, private DNS, explicit developer IP rules
   sql/           # SQL databases, identities, private endpoint, bootstrap
   aks/           # Cluster, identity, registry access, private connectivity
@@ -271,20 +255,20 @@ version as part of toolchain preflight; do not assume its bundled Bicep is curre
 ```text
 base.bicepparam                    using none; shared config/placeholders
   -> local.bicepparam              using none; local environment overrides
-      -> .generated/main.bicepparam      using ../../deployments/main.bicep
-      -> .generated/sql.bicepparam       using ../../deployments/sql.bicep
-      -> .generated/aks.bicepparam       using ../../deployments/aks.bicep
+      -> .generated/main.bicepparam      using ../../main.bicep
+      -> .generated/sql.bicepparam       using ../../sql/main.bicep
+      -> .generated/aks.bicepparam       using ../../aks/main.bicep
       -> other component leaves
 ```
 
 - The root and intermediate files use `using none`. A small generated leaf uses
   a literal `extends` path to the selected environment file and a literal `using`
-  path to its deployment wrapper. No expression-based/dynamic `extends` is assumed.
+  path to its component template. No expression-based/dynamic `extends` is assumed.
 - Generate only binding files, not copied configuration values. Full and component
   commands select the same `PARAMS` source; fresh-clone checks can use the tracked
   placeholder source without requiring someone's ignored lab file.
-- All wrappers accept a common typed `config` parameter, using a shared exported
-  type. Keep resource modules narrowly parameterized; wrappers perform the mapping.
+- All component templates accept a common typed `config` parameter, using a shared
+  exported type, and read it directly. There is no separate wrapper layer.
   Subscription/tenant/resource-group selection is also consumed by the launcher,
   because a parameter value alone does not select an Azure CLI deployment scope.
 - Inheritance does **not** filter unrelated parameters. A final parameter file
@@ -306,7 +290,7 @@ base.bicepparam                    using none; shared config/placeholders
   secrets, or certificates even in the ignored parameter file.
 
 The shared/environment files remain unbound configuration layers. Implemented
-typed wrappers and generated leaves bind them to deployment templates. Placeholder
+generated leaves bind them to typed component templates. Placeholder
 values are rejected by deployment preflight; the tracked example is not a live
 environment.
 

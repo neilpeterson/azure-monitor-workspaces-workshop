@@ -23,7 +23,6 @@ param config = {
     principalObjectId: '<DEVELOPER_ENTRA_OBJECT_ID>'
   }
   network: {
-    privateNetworkingEnabled: true
     // Optional FirstPartyUsage allocation tag; set the real value only in local overrides.
     publicIpTag: ''
     publicIpTagAllowedLocations: ['centralus', 'eastus', 'eastus2']
@@ -55,7 +54,7 @@ param config = {
     principalType: 'User'
   }
   apim: {
-    // Public networking requires Developer. Private networking supports Developer or PremiumV2.
+    // Developer: public AFD origin + external VNet. PremiumV2: Private Link + internal VNet.
     skuName: 'Developer'
     publisherName: '<APIM_PUBLISHER_NAME>'
     publisherEmail: '<APIM_PUBLISHER_EMAIL>'

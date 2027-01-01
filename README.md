@@ -18,67 +18,10 @@ Set `config.healthModel.location` in the parameter file and register
 `Microsoft.CloudHealth` in the target subscription before deploying.
 Commit tracked source changes before deploying.
 
-### Choose the networking mode
-
-Set `config.network.privateNetworkingEnabled` in your parameter file:
-
-| Value | Connectivity |
-| --- | --- |
-| `false` | Simpler public-endpoint lab: APIM Developer without VNet injection, public AKS gateway restricted to APIM IPs, SQL restricted to the AKS outbound IP and developer IP. |
-| `true` (default) | Existing private networking: shared VNet, internal AKS gateway, SQL/ACR private endpoints and private build pool. APIM Developer or PremiumV2. |
-
-For a **new public lab**, copy the placeholder example without overwriting your
-existing private lab parameters:
-
-```powershell
-Copy-Item infra/parameters/public.example.bicepparam infra/parameters/public.local.bicepparam
-```
-
-Fill the placeholders in the ignored copy, including a **new resource group and
-name prefix**, then use that same file for full or component deployments:
-
-```powershell
-make deploy PARAMS=infra/parameters/public.local.bicepparam
-make deploy-sql PARAMS=infra/parameters/public.local.bicepparam
-make smoke PARAMS=infra/parameters/public.local.bicepparam
-```
-
-The launcher rejects changing networking mode in an existing resource group.
-This is a deployment-time choice, not an in-place migration switch. Both modes
-use the same APIs, workload identities, health model, and fault exercises.
-Public mode still has AKS-managed node/pod networking and pod isolation; it
-removes custom private connectivity between Azure services.
 
 ## Target architecture
 
 ### Application architecture
-
-#### Public networking (`false`)
-
-```mermaid
-flowchart LR
-    Client["Client"] -->|HTTPS| AFD["Front Door + WAF"]
-    AFD -->|HTTPS| APIM["APIM Developer<br/>FDID header policy"]
-    APIM -->|"HTTP / APIM IPs only"| Gateway["AKS public gateway"]
-    Gateway -->|HTTP| Inventory["Inventory API"]
-    Inventory -->|"HTTP / adjustments only"| Catalog["Catalog API"]
-    Inventory -->|TLS| SQL["Azure SQL<br/>Inventory + Catalog databases"]
-    Catalog -->|TLS| SQL
-```
-
-SQL's firewall allows the fixed AKS outbound IP and your developer IP, **not**
-the broad "Allow Azure services" rule. Entra authentication and database-specific
-permissions still apply. ACR uses its authenticated public endpoint and standard
-hosted ACR Tasks; no private build pool or private DNS is deployed.
-
-**Lab limitations:** The FDID policy rejects missing/wrong `X-Azure-FDID` headers,
-but a direct caller can forge a matching header. Without the private-mode network
-restrictions, this is **not guaranteed Front Door-only access**. APIM-to-AKS HTTP
-is now over public endpoints and is unencrypted. Use only disposable data, never
-credentials or sensitive payloads; use HTTPS and stronger origin protection for
-production. Caller authentication remains disabled in both modes.
-
-#### Private networking (`true`)
 
 The request path below shows the Premium v2 configuration. Build, registry, and
 SRE resources are omitted for clarity; they remain part of the lab. APIM and AKS
@@ -191,11 +134,11 @@ on 2026-12-31.
 
 | Area | Resources |
 | --- | --- |
-| Public entry | Front Door Premium, endpoint/routing, WAF policy; APIM Developer, or Premium v2 with managed Private Link in private mode. |
-| Applications | AKS, node pool, public or private gateway, separate Inventory/Catalog deployments. |
-| Images | ACR Premium; private endpoint and idle managed build pool only in private mode. Public mode uses hosted ACR Tasks. |
-| Data | Azure SQL server, `inventory` and `catalog` databases; private endpoint or AKS outbound-IP firewall rule. |
-| Network | Private mode: shared VNet, four subnets, NSGs, private DNS, NAT and endpoints. Public mode: fixed AKS gateway/outbound public IPs; AKS manages its underlying network. |
+| Public entry | Front Door Premium, endpoint/routing, WAF policy; APIM Developer or Premium v2 with managed Private Link. |
+| Applications | AKS, node pool, private gateway, separate Inventory/Catalog deployments. |
+| Images | ACR Premium, private endpoint, managed build pool (zero instances while idle). |
+| Data | Azure SQL server, `inventory` and `catalog` databases, private endpoint. |
+| Network | VNet, four subnets, NSGs, private DNS, NAT gateway, public IPs, load balancers, NICs. |
 | Identity | AKS, workload, add-on, APIM, and SRE identities with scoped permissions. |
 | Observability | Log Analytics, Application Insights, data collection rule, diagnostics, smart detector alert. |
 | Health model | Azure Monitor health model, managed identity and scoped permissions, operation/dependency entities and signals, Standard read-availability test through Front Door. |

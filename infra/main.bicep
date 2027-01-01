@@ -1,19 +1,18 @@
-import { WorkshopConfig } from '../config.bicep'
+import { WorkshopConfig } from './config.bicep'
 param config WorkshopConfig
-param dependencies object = {}
 
-module monitoring './monitoring.bicep' = {
+module monitoring './monitoring/main.bicep' = {
   name: 'workshop-monitoring'
   params: { config: config }
 }
-module network './network.bicep' = {
+module network './network/main.bicep' = {
   name: 'workshop-network'
   params: {
     config: config
     dependencies: { monitoring: monitoring.outputs.result }
   }
 }
-module acr './acr.bicep' = {
+module acr './acr/main.bicep' = {
   name: 'workshop-acr'
   params: {
     config: config
@@ -23,7 +22,7 @@ module acr './acr.bicep' = {
     }
   }
 }
-module aks './aks.bicep' = {
+module aks './aks/main.bicep' = {
   name: 'workshop-aks'
   params: {
     config: config
@@ -34,7 +33,7 @@ module aks './aks.bicep' = {
     }
   }
 }
-module sql './sql.bicep' = {
+module sql './sql/main.bicep' = {
   name: 'workshop-sql'
   params: {
     config: config
@@ -45,38 +44,32 @@ module sql './sql.bicep' = {
     }
   }
 }
-module afd './afd.bicep' = {
+module afd './afd/main.bicep' = {
   name: 'workshop-afd'
   params: {
     config: config
     dependencies: { monitoring: monitoring.outputs.result }
   }
 }
-module apim './apim.bicep' = {
+module apim './apim/main.bicep' = {
   name: 'workshop-apim'
   params: {
     config: config
     dependencies: {
       monitoring: monitoring.outputs.result
       network: network.outputs.result
-      aks: aks.outputs.result
       afd: afd.outputs.result
     }
   }
 }
-module sre './sre-agent.bicep' = {
+module sre './sre-agent/main.bicep' = {
   name: 'workshop-sre-agent'
-  params: {
-    config: config
-    dependencies: { monitoring: monitoring.outputs.result }
-  }
+  params: { config: config }
 }
-
-module health './health-model.bicep' = {
+module health './health-model/main.bicep' = {
   name: 'workshop-health-model'
   params: {
     config: config
-    enableHealthModel: true
     dependencies: {
       monitoring: monitoring.outputs.result
       aks: aks.outputs.result

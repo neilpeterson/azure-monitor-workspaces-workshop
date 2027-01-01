@@ -1,53 +1,39 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-@description('False creates no resources. Full deployment enables this module after application smoke checks.')
-param enableHealthModel bool = false
-param location string
-param healthModelName string
-param frontDoorUrl string
-param webTestLocation string
-param settings object = {}
-param workspaceName string
-param applicationInsightsName string
-param frontDoorName string
-param apimName string
-param aksName string
-param sqlServerName string
-param inventoryDatabaseName string
-param catalogDatabaseName string
-param kubernetesNamespace string = 'inventory'
-param inventoryServiceName string = 'inventory-api'
-param catalogServiceName string = 'catalog-api'
-param inventoryRoleName string = 'inventory-api'
-param catalogRoleName string = 'catalog-api'
-param tags object = {}
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 
-module model './model.bicep' = if (enableHealthModel) {
-  name: '${deployment().name}-model'
+var name = 'health-${config.deployment.namePrefix}'
+
+module model './model.bicep' = {
+  name: 'health-model-resources'
   params: {
-    location: location
-    healthModelName: healthModelName
-    frontDoorUrl: frontDoorUrl
-    webTestLocation: webTestLocation
-    settings: settings
-    workspaceName: workspaceName
-    applicationInsightsName: applicationInsightsName
-    frontDoorName: frontDoorName
-    apimName: apimName
-    aksName: aksName
-    sqlServerName: sqlServerName
-    inventoryDatabaseName: inventoryDatabaseName
-    catalogDatabaseName: catalogDatabaseName
-    kubernetesNamespace: kubernetesNamespace
-    inventoryServiceName: inventoryServiceName
-    catalogServiceName: catalogServiceName
-    inventoryRoleName: inventoryRoleName
-    catalogRoleName: catalogRoleName
-    tags: tags
+    location: config.healthModel.location
+    healthModelName: name
+    settings: config.healthModel.?settings ?? {}
+    frontDoorUrl: dependencies.afd.endpointUrl
+    webTestLocation: config.deployment.location
+    workspaceName: dependencies.monitoring.workspaceName
+    applicationInsightsName: dependencies.monitoring.applicationInsightsName
+    frontDoorName: dependencies.afd.profileName
+    apimName: dependencies.apim.name
+    aksName: dependencies.aks.clusterName
+    sqlServerName: dependencies.sql.sqlServerName
+    inventoryDatabaseName: 'inventory'
+    catalogDatabaseName: 'catalog'
+    kubernetesNamespace: 'inventory'
+    inventoryServiceName: 'inventory-api'
+    catalogServiceName: 'catalog-api'
+    inventoryRoleName: 'inventory-api'
+    catalogRoleName: 'catalog-api'
+    tags: labTags(config)
   }
 }
 
-output enabled bool = enableHealthModel
-output healthModelResourceId string = enableHealthModel ? model!.outputs.healthModelResourceId : ''
-output healthModelPrincipalId string = enableHealthModel ? model!.outputs.healthModelPrincipalId : ''
-output syntheticTestName string = enableHealthModel ? model!.outputs.syntheticTestName : ''
+output result object = {
+  name: name
+  resourceId: model.outputs.healthModelResourceId
+  principalId: model.outputs.healthModelPrincipalId
+  syntheticTestName: model.outputs.syntheticTestName
+}

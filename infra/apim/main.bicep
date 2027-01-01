@@ -1,63 +1,39 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-param name string
-param location string
-param privateNetworkingEnabled bool = true
-@allowed(['Developer', 'PremiumV2'])
-param skuName string = 'Developer'
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 @description('Premium v2 bootstrap only: the launcher disables public network access after Private Link approval.')
 param disablePublicNetworkAccess bool = true
-@description('Dedicated APIM subnet: external/AFD-restricted for Developer, delegated/internal for Premium v2.')
-param subnetResourceId string
-param publisherEmail string
-param publisherName string
-@minLength(36)
-@maxLength(36)
-@description('AFD properties.frontDoorId UUID, NOT its ARM resource ID.')
-param frontDoorId string
-@description('Private or public IPv4 address of the Inventory Gateway API load balancer. HTTP is a lab-only exception.')
-param gatewayIp string
-param workspaceResourceId string
-@description('Existing Entra-only Application Insights component in this resource group.')
-param applicationInsightsName string
-@secure()
-param applicationInsightsConnectionString string
-param environment string
-@description('Caller ownership tags, merged over component defaults.')
-param tags object = {}
-@minValue(1)
-param rateLimitCalls int = 60
-@minValue(1)
-@maxValue(300)
-param rateLimitRenewalSeconds int = 60
 
-var globalPolicy = replace(replace(replace(loadTextContent('global-policy.xml'), '__FRONT_DOOR_ID__', frontDoorId), '__RATE_CALLS__', string(rateLimitCalls)), '__RATE_SECONDS__', string(rateLimitRenewalSeconds))
+// Developer: external VNet, NSG-restricted to Front Door. Premium v2: internal VNet, reached by Private Link.
+var usePrivateLink = config.apim.skuName == 'PremiumV2'
+var name = 'apim-${config.deployment.namePrefix}-${uniqueString(resourceGroup().id)}${usePrivateLink ? '-v2' : ''}'
+var privateLinkRequestMessage = 'workshop-afd:${dependencies.afd.frontDoorId}'
+// Compares the AFD properties.frontDoorId UUID, NOT its ARM resource ID. Limits are calls per renewal period.
+var globalPolicy = replace(replace(replace(loadTextContent('global-policy.xml'), '__FRONT_DOOR_ID__', dependencies.afd.frontDoorId), '__RATE_CALLS__', '60'), '__RATE_SECONDS__', '60')
 
 resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   name: name
-  location: location
-  tags: union({
-    workshop: 'aks-api-health-model'
-    environment: environment
-    component: 'apim'
-  }, tags)
+  location: config.deployment.location
+  tags: union({ component: 'apim' }, labTags(config))
   sku: {
-    name: skuName
+    name: config.apim.skuName
     capacity: 1
   }
   identity: {
     type: 'SystemAssigned'
   }
   properties: {
-    publisherEmail: publisherEmail
-    publisherName: publisherName
-    virtualNetworkType: privateNetworkingEnabled ? (skuName == 'PremiumV2' ? 'Internal' : 'External') : 'None'
-    ...(privateNetworkingEnabled ? { virtualNetworkConfiguration: {
-      subnetResourceId: subnetResourceId
-    }} : {})
-    publicNetworkAccess: privateNetworkingEnabled && skuName == 'PremiumV2' && disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
+    publisherEmail: config.apim.publisherEmail
+    publisherName: config.apim.publisherName
+    virtualNetworkType: usePrivateLink ? 'Internal' : 'External'
+    virtualNetworkConfiguration: {
+      subnetResourceId: dependencies.network.apimSubnetId
+    }
+    publicNetworkAccess: usePrivateLink && disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
     // TLS/cipher overrides are classic-tier settings; Premium v2 manages them.
-    ...(skuName == 'Developer' ? {
+    ...(!usePrivateLink ? {
       customProperties: {
         'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls10': 'false'
         'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls11': 'false'
@@ -90,7 +66,7 @@ resource inventory 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     protocols: [
       'https'
     ]
-    serviceUrl: 'http://${gatewayIp}'
+    serviceUrl: 'http://${config.network.ingressIpAddress}'
     subscriptionRequired: false
     format: 'openapi+json'
     value: loadTextContent('inventory.openapi.json')
@@ -118,7 +94,7 @@ resource probe 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     protocols: [
       'https'
     ]
-    serviceUrl: 'http://${gatewayIp}'
+    serviceUrl: 'http://${config.network.ingressIpAddress}'
     subscriptionRequired: false
   }
   dependsOn: [
@@ -165,7 +141,7 @@ resource azureMonitorLogger 'Microsoft.ApiManagement/service/loggers@2024-05-01'
 }
 
 resource applicationInsights 'Microsoft.Insights/components@2020-02-02' existing = {
-  name: applicationInsightsName
+  name: dependencies.monitoring.applicationInsightsName
 }
 
 resource telemetryPublisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -186,7 +162,7 @@ resource applicationInsightsLogger 'Microsoft.ApiManagement/service/loggers@2024
     loggerType: 'applicationInsights'
     resourceId: applicationInsights.id
     credentials: {
-      connectionString: applicationInsightsConnectionString
+      connectionString: dependencies.monitoring.applicationInsightsConnectionString
       identityClientId: 'SystemAssigned'
     }
     isBuffered: true
@@ -295,7 +271,7 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   scope: apim
   name: 'workspace'
   properties: {
-    workspaceId: workspaceResourceId
+    workspaceId: dependencies.monitoring.workspaceResourceId
     logAnalyticsDestinationType: 'Dedicated'
     logs: [
       {
@@ -312,7 +288,22 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   }
 }
 
-output resourceId string = apim.id
-output gatewayUrl string = apim.properties.gatewayUrl
-output principalId string = apim.identity.principalId
-output publicIpAddresses array = apim.properties.publicIPAddresses ?? []
+module privateOrigin '../afd/private-origin.bicep' = if (usePrivateLink) {
+  name: 'afd-private-origin'
+  params: {
+    profileName: dependencies.afd.profileName
+    endpointName: dependencies.afd.endpointName
+    apimResourceId: apim.id
+    apimHostname: '${name}.azure-api.net'
+    privateLinkLocation: config.deployment.location
+    requestMessage: privateLinkRequestMessage
+  }
+}
+
+output result object = {
+  name: apim.name
+  resourceId: apim.id
+  gatewayUrl: apim.properties.gatewayUrl
+  principalId: apim.identity.principalId
+  privateLinkRequestMessage: privateLinkRequestMessage
+}
