@@ -208,7 +208,7 @@ def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
     assert "'FirstPartyUsage'" in nat_ip["properties"]["ipTags"]
     assert aks_ip["condition"] == "[not(empty(parameters('publicIpTag')))]"
     assert aks_ip["properties"]["ipTags"] == [
-        {"ipTagType": "FirstPartyUsage", "tag": "[parameters('publicIpTag')]"}
+        {"ipTagType": "FirstPartyUsage", "tag": "[variables('publicIpTagValue')]"}
     ]
     profile = cluster["properties"]["networkProfile"]["loadBalancerProfile"]
     assert profile.startswith("[if(empty(parameters('publicIpTag')), createObject('managedOutboundIPs'")
@@ -221,3 +221,14 @@ def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
     assert any("publicIPAddresses" in dependency and "roleAssignments" in dependency
                for dependency in cluster["dependsOn"])
     assert all(not pool["enableNodePublicIP"] for pool in cluster["properties"]["agentPoolProfiles"])
+
+
+def test_first_party_tags_add_only_a_missing_leading_slash(templates):
+    expected = (
+        "[if(or(empty(parameters('publicIpTag')), startsWith(parameters('publicIpTag'), '/')), "
+        "parameters('publicIpTag'), format('/{0}', parameters('publicIpTag')))]"
+    )
+    for component in ("network", "aks"):
+        assert templates[component]["variables"]["publicIpTagValue"] == expected
+    nat_ip = resources(templates["network"], "Microsoft.Network/publicIPAddresses")[0]
+    assert "variables('publicIpTagValue')" in nat_ip["properties"]["ipTags"]

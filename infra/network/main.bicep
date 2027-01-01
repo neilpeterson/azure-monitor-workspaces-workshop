@@ -14,6 +14,8 @@ param apimSubnetAddressPrefix string = '10.42.4.0/24'
 param privateEndpointSubnetAddressPrefix string = '10.42.5.0/24'
 param buildSubnetAddressPrefix string = '10.42.6.0/24'
 
+var publicIpTagValue = empty(publicIpTag) || startsWith(publicIpTag, '/') ? publicIpTag : '/${publicIpTag}'
+
 // Classic Developer external VNet requirements:
 // https://learn.microsoft.com/azure/api-management/virtual-network-reference
 var apimInboundRules = [
@@ -172,7 +174,7 @@ resource buildOutboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = {
   sku: { name: 'Standard' }
   properties: {
     publicIPAllocationMethod: 'Static'
-    ipTags: empty(publicIpTag) ? [] : [{ ipTagType: 'FirstPartyUsage', tag: publicIpTag }]
+    ipTags: empty(publicIpTag) ? [] : [{ ipTagType: 'FirstPartyUsage', tag: publicIpTagValue }]
   }
 }
 

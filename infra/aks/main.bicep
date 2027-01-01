@@ -28,6 +28,8 @@ param podCidr string = '10.44.0.0/16'
 param serviceCidr string = '10.43.0.0/16'
 param dnsServiceIp string = '10.43.0.10'
 
+var publicIpTagValue = empty(publicIpTag) || startsWith(publicIpTag, '/') ? publicIpTag : '/${publicIpTag}'
+
 resource subnet 'Microsoft.Network/virtualNetworks/subnets@2025-05-01' existing = {
   name: '${split(aksSubnetResourceId, '/')[8]}/${split(aksSubnetResourceId, '/')[10]}'
   scope: resourceGroup(split(aksSubnetResourceId, '/')[2], split(aksSubnetResourceId, '/')[4])
@@ -57,7 +59,7 @@ resource outboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = if (!empt
   sku: { name: 'Standard' }
   properties: {
     publicIPAllocationMethod: 'Static'
-    ipTags: [{ ipTagType: 'FirstPartyUsage', tag: publicIpTag }]
+    ipTags: [{ ipTagType: 'FirstPartyUsage', tag: publicIpTagValue }]
   }
 }
 
