@@ -4,6 +4,7 @@
     {"name": "apim", "displayName": "API Management"},
     {"name": "aks", "displayName": "AKS"},
     {"name": "inventory-sql", "displayName": "Inventory DB"},
+    {"name": "stock-read", "displayName": "Read stock"},
     {"name": "stock-adjustment", "displayName": "Adjust stock", "impact": "Limited"},
     {"name": "catalog-api", "displayName": "Catalog API"},
     {"name": "catalog-sql", "displayName": "Catalog DB"}
@@ -13,7 +14,12 @@
     {"parent": "root", "child": "apim"},
     {"parent": "root", "child": "aks"},
     {"parent": "root", "child": "inventory-sql"},
+    {"parent": "root", "child": "stock-read"},
     {"parent": "root", "child": "stock-adjustment"},
+    {"parent": "stock-adjustment", "child": "front-door"},
+    {"parent": "stock-adjustment", "child": "apim"},
+    {"parent": "stock-adjustment", "child": "aks"},
+    {"parent": "stock-adjustment", "child": "inventory-sql"},
     {"parent": "stock-adjustment", "child": "catalog-api"},
     {"parent": "catalog-api", "child": "catalog-sql"}
   ]
