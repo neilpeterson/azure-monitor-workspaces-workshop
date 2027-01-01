@@ -1,26 +1,20 @@
 {
   "entities": [
-    {"name": "stock-read", "displayName": "Read stock", "kind": "operation", "role": "inventory", "operation": "read"},
-    {"name": "stock-adjustment", "displayName": "Adjust stock", "kind": "operation", "role": "inventory", "operation": "adjustment", "impact": "Limited"},
-    {"name": "inventory-api", "displayName": "Inventory readiness and pods", "kind": "service", "role": "inventory"},
-    {"name": "catalog-api", "displayName": "Catalog requests, readiness and pods", "kind": "service", "role": "catalog"},
-    {"name": "inventory-sql", "displayName": "Inventory SQL", "kind": "database", "role": "inventory"},
-    {"name": "catalog-sql", "displayName": "Catalog SQL", "kind": "database", "role": "catalog"},
-    {"name": "front-door", "displayName": "Front Door origin reachability", "kind": "infrastructure"},
-    {"name": "apim", "displayName": "API Management platform", "kind": "infrastructure"},
-    {"name": "aks", "displayName": "AKS platform", "kind": "infrastructure"}
+    {"name": "front-door", "displayName": "Front Door"},
+    {"name": "apim", "displayName": "API Management"},
+    {"name": "aks", "displayName": "AKS"},
+    {"name": "inventory-sql", "displayName": "Inventory DB"},
+    {"name": "stock-adjustment", "displayName": "Adjust stock", "impact": "Limited"},
+    {"name": "catalog-api", "displayName": "Catalog API"},
+    {"name": "catalog-sql", "displayName": "Catalog DB"}
   ],
   "relationships": [
-    {"parent": "stock-read", "child": "front-door"},
-    {"parent": "stock-read", "child": "apim"},
-    {"parent": "stock-read", "child": "inventory-api"},
-    {"parent": "stock-adjustment", "child": "front-door"},
-    {"parent": "stock-adjustment", "child": "apim"},
-    {"parent": "stock-adjustment", "child": "inventory-api"},
+    {"parent": "root", "child": "front-door"},
+    {"parent": "root", "child": "apim"},
+    {"parent": "root", "child": "aks"},
+    {"parent": "root", "child": "inventory-sql"},
+    {"parent": "root", "child": "stock-adjustment"},
     {"parent": "stock-adjustment", "child": "catalog-api"},
-    {"parent": "inventory-api", "child": "inventory-sql"},
-    {"parent": "inventory-api", "child": "aks"},
-    {"parent": "catalog-api", "child": "catalog-sql"},
-    {"parent": "catalog-api", "child": "aks"}
+    {"parent": "catalog-api", "child": "catalog-sql"}
   ]
 }

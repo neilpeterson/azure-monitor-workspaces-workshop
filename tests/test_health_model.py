@@ -11,6 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "infra" / "health-model"
 
 
+def resource_list(template):
+    """Bicep emits resources as an array or, with newer language features, as an object."""
+    resources = template["resources"]
+    return list(resources.values()) if isinstance(resources, dict) else resources
+
+
 class HealthGraphTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -27,22 +33,12 @@ class HealthGraphTests(unittest.TestCase):
             result |= self.dependencies(child, ancestors | {entity})
         return result
 
-    def test_catalog_outage_only_reaches_adjustments(self):
-        reads = self.dependencies("stock-read")
-        adjustments = self.dependencies("stock-adjustment")
-        for failed_entity in ("catalog-api", "catalog-sql"):
-            with self.subTest(failed_entity=failed_entity):
-                self.assertNotIn(failed_entity, reads)
-                self.assertIn(failed_entity, adjustments)
-        self.assertNotIn("catalog-api", self.dependencies("inventory-api"))
-
-    def test_shared_dependencies_reach_both_operations(self):
-        for operation in ("stock-read", "stock-adjustment"):
-            with self.subTest(operation=operation):
-                self.assertTrue(
-                    {"front-door", "apim", "aks", "inventory-api", "inventory-sql"}
-                    <= self.dependencies(operation)
-                )
+    def test_graph_matches_agreed_layout(self):
+        self.assertEqual(self.children, {
+            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-adjustment"},
+            "stock-adjustment": {"catalog-api"},
+            "catalog-api": {"catalog-sql"},
+        })
 
     def state(self, entity, failed):
         """Worst-of rollup, where Limited impact lowers each propagated state by one level."""
@@ -59,32 +55,27 @@ class HealthGraphTests(unittest.TestCase):
         limited = {name for name, impact in self.impacts.items() if impact != "Standard"}
         self.assertEqual(limited, {"stock-adjustment"})
 
-    def test_workload_state_reflects_which_operation_is_lost(self):
+    def test_workload_state_reflects_what_is_lost(self):
         healthy, degraded, unhealthy = range(3)
         cases = (
             ({}, healthy),
             ({"catalog-sql": unhealthy}, degraded),
             ({"catalog-api": unhealthy}, degraded),
             ({"catalog-api": degraded}, healthy),
-            ({"inventory-api": degraded}, degraded),
+            ({"stock-adjustment": unhealthy}, degraded),
+            ({"aks": degraded}, degraded),
+            ({"aks": unhealthy}, unhealthy),
             ({"inventory-sql": unhealthy}, unhealthy),
-            ({"stock-read": unhealthy}, unhealthy),
+            ({"front-door": unhealthy}, unhealthy),
         )
         for failed, expected in cases:
             with self.subTest(failed=failed):
-                root = max(self.propagated(name, failed) for name in ("stock-read", "stock-adjustment"))
-                self.assertEqual(root, expected)
+                self.assertEqual(self.state("root", failed), expected)
 
     def test_graph_has_no_missing_or_disconnected_entities(self):
         names = [entity["name"] for entity in self.graph["entities"]]
         self.assertEqual(len(names), len(set(names)))
-        for edge in self.graph["relationships"]:
-            self.assertIn(edge["parent"], names)
-            self.assertIn(edge["child"], names)
-        self.assertEqual(
-            set(names),
-            self.dependencies("stock-read") | self.dependencies("stock-adjustment"),
-        )
+        self.assertEqual({"root", *names}, self.dependencies("root"))
 
 
 @unittest.skipUnless(shutil.which("az"), "Azure CLI/Bicep is required for ARM compilation")
@@ -103,17 +94,14 @@ class HealthDeploymentTests(unittest.TestCase):
             text=True, capture_output=True, check=True,
         )
         template = json.loads(result.stdout)
-        resources = template["resources"]
-        if isinstance(resources, dict):
-            resources = resources.values()
-        health = next(item for item in resources if item["name"] == "workshop-health-model")
+        health = next(item for item in resource_list(template) if item["name"] == "workshop-health-model")
         params = health["properties"]["parameters"]
         self.assertEqual(set(params["dependencies"]["value"]), {"monitoring", "aks", "sql", "afd", "apim"})
         self.assertIn("healthModel", template["outputs"]["result"]["value"])
 
     def test_root_uses_worst_operation_and_entities_take_impact_from_graph(self):
         inner = self.template["resources"]["model"]["properties"]["template"]
-        entities = [item for item in inner["resources"]
+        entities = [item for item in resource_list(inner)
                     if item["type"] == "Microsoft.CloudHealth/healthmodels/entities"]
         root = next(item for item in entities if "copy" not in item)
         strategy = root["properties"]["signalGroups"]["dependencies"]
@@ -148,15 +136,14 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertIn('_ResourceId =~ appId and AppRoleName == role', request)
         self.assertIn('Name == "GET /readyz"', request)
         self.assertIn('Name startswith "POST /stock/"', request)
-        signals = {signal["name"]: signal for signal in variables["requestSignals"]}
-        self.assertIn("real(null)", signals["server-errors"]["value"])
-        self.assertIn("real(null)", signals["latency-p95"]["value"])
-        self.assertIn("minimumSamples", signals["sample-coverage"]["value"])
-        self.assertIn("1.0, 0.0", signals["sample-coverage"]["value"])
+        self.assertIn("real(null)", variables["errorPercent"])
+        self.assertIn("real(null)", variables["latencyP95"])
+        self.assertIn("minimumSamples", variables["missingSamples"])
+        self.assertIn("1.0, 0.0", variables["missingSamples"])
 
     def test_synthetic_test_is_read_only_and_remains_explicitly_disableable(self):
         inner = self.template["resources"]["model"]["properties"]["template"]
-        webtest = next(item for item in inner["resources"] if item["type"] == "Microsoft.Insights/webtests")
+        webtest = next(item for item in resource_list(inner) if item["type"] == "Microsoft.Insights/webtests")
         props = webtest["properties"]
         self.assertIn("syntheticReadEnabled", props["Enabled"])
         self.assertNotIn("condition", webtest, "Disabling must update Enabled, not leave an old test running")
@@ -165,12 +152,18 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertFalse(props["Request"]["FollowRedirects"])
         self.assertEqual(props["ValidationRules"]["ExpectedHttpStatusCode"], 200)
         self.assertTrue(props["ValidationRules"]["SSLCheck"])
-        entities = next(item for item in inner["resources"]
-                        if item["type"] == "Microsoft.CloudHealth/healthmodels/entities" and "copy" in item)
-        groups = json.dumps(entities["properties"]["signalGroups"])
-        self.assertIn("'stock-read'", groups)
-        self.assertIn("synthetic-read-coverage", groups)
-        self.assertIn("Observed == 0, real(null)", groups)
+        front_door = json.dumps(inner["variables"]["logSignals"]["front-door"])
+        self.assertIn("syntheticReadEnabled", front_door)
+        self.assertIn("synthetic-read-coverage", front_door)
+        self.assertIn("Observed == 0, real(null)", front_door)
+
+    def test_only_adjust_stock_measures_adjustments(self):
+        """Failed adjustments on any other entity would bypass the Limited impact."""
+        inner = self.template["resources"]["model"]["properties"]["template"]
+        signals = inner["variables"]["logSignals"]
+        using = {name for name, value in signals.items() if "'adjustment'" in json.dumps(value)}
+        self.assertEqual(using, {"stock-adjustment"})
+        self.assertIn("'read'", json.dumps(signals["aks"]))
 
 
 if __name__ == "__main__":

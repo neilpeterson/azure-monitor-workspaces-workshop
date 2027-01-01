@@ -53,7 +53,7 @@ uses the application's monitoring region. Optional overrides under
 | `latencyDegradedMs`, `latencyUnhealthyMs` | 1000, 3000 | Integer milliseconds; 0 < degraded < unhealthy <= 60000. |
 | `capacityDegradedPercent`, `capacityUnhealthyPercent` | 40, 70 | Integer APIM gateway percentages; 0 < degraded < unhealthy < 100. |
 | `dtuDegradedPercent`, `dtuUnhealthyPercent` | 70, 90 | Integer SQL DTU percentages; 0 < degraded < unhealthy < 100. |
-| `minimumRunningPods` | 2 | 2..100; fewer running pods per API is Degraded, and none is Unhealthy. |
+| `minimumRunningPods` | 2 | 2..100; fewer running pods for an API is Degraded, and none is Unhealthy. |
 | `windowMinutes` | 5 | 5, 15, 30, or 60; metric and KQL observation window. |
 | `ingestionDelayMinutes` | 2 | 0..15; KQL window ends this many minutes ago. |
 | `refreshMinutes` | 1 | 1, 5, 10, 15, 30, or 60. |
@@ -164,7 +164,7 @@ Public ARM resource types support the complete model:
 
 There is no invented standalone `signals` or `rollups` resource. The root entity
 has the model's name, as in Microsoft's Bicep quickstart. The module configures
-the auto-created root and creates nine additional entities, thirteen
+the auto-created root and creates seven additional entities, seven
 relationships, and a system-assigned identity. No discovery, notifications,
 action groups, automation, or health alerts are enabled.
 
@@ -181,36 +181,34 @@ produce Unknown/error signals even after deployment succeeds.
 ## Operation-aware graph and rollup
 
 ```text
-Inventory workload root (WorstOf)
-├── Read stock (WorstOf, Standard impact)
-│   ├── Front Door
-│   ├── APIM
-│   └── Inventory API readiness/pods
-│       ├── Inventory SQL
-│       └── AKS
-└── Adjust stock (WorstOf, Limited impact)
-    ├── Front Door                  [shared entity]
-    ├── APIM                        [shared entity]
-    ├── Inventory API readiness/pods [shared entity]
-    └── Catalog API requests/readiness/pods
-        ├── Catalog SQL
-        └── AKS                    [shared entity]
+Inventory workload (WorstOf)
+├── Front Door
+├── API Management
+├── AKS
+├── Inventory DB
+└── Adjust stock        (Limited impact)
+    └── Catalog API
+        └── Catalog DB
 ```
 
-Adjust stock has Limited impact: it reaches the root one level less severe, so
-Unhealthy adjustments make the workload Degraded, and merely Degraded adjustments
-do not change it. Every other impact is Standard. A Catalog failure makes
-adjustments Unhealthy and the root Degraded, while stock reads and Inventory readiness can stay Healthy.
-Inventory SQL or shared ingress failure affects both operations. There is
-deliberately **no Inventory API -> Catalog edge**, no global Inventory request-error
-signal, and no APIM global 5xx signal: adjustment errors must not poison reads.
-The root follows the worst operation after impact is applied. Reading stock is
-the workload's main job, so lost reads make the root Unhealthy. Inspect Adjust
-stock directly as well: a green root does not rule out Degraded adjustments.
+Everything directly under the workload is needed to read stock, the workload's
+main job, so losing any of it makes the workload Unhealthy. Adjust stock has
+Limited impact: it reaches the root one level less severe. Unhealthy adjustments
+make the workload Degraded, and merely Degraded adjustments do not change it, so
+inspect Adjust stock directly as well. Every other impact is Standard.
+
+There is no separate read entity. Front Door carries the public read test because
+that test travels through it, and AKS carries the Inventory API's pod count, read
+errors and read latency. Do not add an overall 5XX signal to Front Door or APIM:
+it would count failed adjustments and bypass the Limited impact.
+
+Redeploying does not delete entities or relationships removed from `model.json`.
+Delete them from an existing model separately; `make health-check` reports any
+unexpected entity.
 
 `ignoreUnknown=false` is explicit. Do not mistake this for a fail-closed switch:
 WorstOf does not elevate Unknown above a known Healthy value, including at the
-root. Coverage signals on both operations address silent
+root. Coverage signals on Adjust stock and the public read test address silent
 request streams; monitoring errors still require investigation.
 
 ## Signals, windows, missing data, and recovery
@@ -223,24 +221,26 @@ insufficient request evidence).
 
 | Entity/signal | Degraded | Unhealthy | Evidence |
 | --- | --- | --- | --- |
-| Each operation: server errors | >=5% | >=20% | Inventory AppRequests; GET `/stock*` versus POST `/stock/*/adjustments`, excluding business 4xx |
-| Each operation: p95 | >=1000 ms | >=3000 ms | Same operation-specific request set |
-| Each operation: sample coverage | fewer than 5 observed requests | never from this 0/1 signal | Insufficient traffic is explicitly Degraded, not success |
-| Each API: readiness errors/p95/coverage | same thresholds | same thresholds | Only GET `/readyz`; Inventory readiness intentionally excludes Catalog |
-| Each API: observed running pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
-| Catalog: business request failures | >=5% | >=20% | Catalog requests excluding probes and client 4xx |
+| Front Door: public read test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
+| Front Door: public read test coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
+| AKS: running Inventory API pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
+| AKS: read errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
+| AKS: read p95 | >=1000 ms | >=3000 ms | Same requests |
+| Adjust stock: errors and p95 | same as reads | same as reads | Inventory AppRequests for POST `/stock/*/adjustments`, excluding business 4xx |
+| Adjust stock: sample coverage | fewer than 5 observed requests | never from this 0/1 signal | Insufficient traffic is explicitly Degraded, not success |
+| Catalog API: running pods | <2 | <1 | Same pod query for Catalog |
+| Catalog API: request errors | >=5% | >=20% | Catalog requests excluding probes and client 4xx |
+| Catalog API: readiness errors | >=5% | >=20% | Only GET `/readyz` |
 | Each SQL database: client failures | >=5% | >=20% | SQL AppDependencies from its owning role |
 | Each SQL database: platform availability | <100% | <90% | `Microsoft.Sql/servers/databases`, `availability`, Average |
 | Each SQL database: DTU use | >70% | >90% | `Microsoft.Sql/servers/databases`, `dtu_consumption_percent`, Average |
 | APIM: gateway capacity | >40% | >70% | `Microsoft.ApiManagement/service`, 30-minute Average; `Capacity` on Developer, `CpuPercent_Gateway` on PremiumV2 |
 | Front Door: origin reachability | <100% | <90% | `Microsoft.Cdn/profiles`, `OriginHealthPercentage`, Average |
-| Read operation: synthetic errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
-| Read operation: synthetic coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
 | APIM, AKS, both SQL databases | platform-defined | platform-defined | Azure Resource Health |
 
 `KubePodInventory.PodStatus=Running` is **not** the Kubernetes Ready condition;
-the model does not claim otherwise. Database-aware readiness comes from actual
-`/readyz` responses. Running pod observations are an additional availability
+the model does not claim otherwise. Front Door's origin probe exercises the
+Inventory API's database-aware `/readyz`; Catalog's is measured directly. Running pod observations are an additional availability
 guard. The query counts only the latest snapshot, so a deleted pod drops out at
 the next collection. No pods for a service yields zero and therefore Unhealthy.
 No rows for the whole namespace yields no result, so a collector outage is a
@@ -274,7 +274,7 @@ The Standard availability test makes an HTTPS GET to the Front Door output URL
 at `/stock/SKU-1001` every five minutes from each configured location. It checks
 HTTP 200, certificate validity/remaining lifetime, and `SKU-1001` in the response;
 redirects, retries and dependent-resource downloads are disabled. Its results
-contribute only to Read stock. It does not exercise Catalog or stock writes.
+contribute only to Front Door. It does not exercise Catalog or stock writes.
 Failures before Inventory receives a request are visible in this independent
 signal. WAF/rate limits still apply; no bypass rule or caller credential is added.
 Verify the platform test can publish to the Entra-only Application Insights
@@ -289,8 +289,7 @@ Platform Resource Health is not a probe of APIM policies, AKS pods, Entra login,
 or SQL permissions. Front Door origin probes must exercise the configured APIM
 probe path without depending on Catalog; they are not full business transactions.
 Run anonymous end-to-end lab smoke/traffic as well. If failed requests never reach
-Inventory, operation coverage degrades while the read synthetic test and ingress
-evidence aid diagnosis. There is no continuous synthetic adjustment runner.
+Inventory, the read test and Front Door origin health show it. There is no continuous synthetic adjustment runner.
 
 ## Verification and exercises after explicit deployment
 
@@ -301,10 +300,9 @@ evidence aid diagnosis. There is no continuous synthetic adjustment runner.
    Arrays inserted into `dynamic(...)` are JSON-encoded to avoid KQL injection.
    The portal query uses **your** identity; the model uses **its own** identity.
 3. Sustain both operation streams. Observe Healthy baseline after a full window.
-4. Fail Catalog: adjustment requests return 503, reads still succeed, Inventory
-   readiness remains healthy; adjustment Unhealthy/root Degraded.
-5. Inject Inventory latency/errors: assess operation-specific latency/error
-   signals. Probes intentionally bypass fault injection.
+4. Fail Catalog: adjustment requests return 503 and reads still succeed. Catalog
+   API and Adjust stock become Unhealthy, the root Degraded, and the rest stay Healthy.
+5. Inject Inventory latency/errors: AKS, Front Door and the root become Unhealthy. Probes intentionally bypass fault injection.
 6. Stop Catalog pods or deny Catalog SQL access: observe the Catalog branch
    without contaminating reads. Stop traffic separately to observe coverage,
    not to simulate healthy recovery.
@@ -327,7 +325,7 @@ against a live workspace**; source ingestion and actual exporter naming remain
 mandatory live acceptance checks. The templates contain no health-model API
 blocker; live availability and Milestone B demonstration remain unverified.
 
-Costs: 25 metric/log signals with read synthetics enabled (23 when disabled),
+Costs: 19 metric/log signals with read synthetics enabled (17 when disabled),
 plus four free Resource Health signals, subject to current service billing.
 Standard availability test executions are charged separately per location/run;
 Log Analytics ingestion/retention and Application Insights

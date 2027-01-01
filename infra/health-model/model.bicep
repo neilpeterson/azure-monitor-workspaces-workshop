@@ -183,14 +183,6 @@ var podTemplate = replace(replace(loadTextContent('queries/pods.kql'), '__WINDOW
 var dependencyTemplate = replace(replace(replace(loadTextContent('queries/dependencies.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__MIN_SAMPLES__', string(tuning.minimumSamples))
 var syntheticTemplate = replace(replace(replace(replace(loadTextContent('queries/availability.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__APP_ID_JSON__', string([appInsights.id])), '__TEST_NAME_JSON__', string([syntheticTestName]))
 var appIdJson = string([resourceId('Microsoft.Insights/components', applicationInsightsName)])
-var roles = {
-  inventory: inventoryRoleName
-  catalog: catalogRoleName
-}
-var services = {
-  inventory: inventoryServiceName
-  catalog: catalogServiceName
-}
 var resources = {
   'front-door': frontDoor.id
   apim: apim.id
@@ -271,16 +263,138 @@ var metricSignals = {
   'inventory-sql': databaseSignals
   'catalog-sql': databaseSignals
 }
-var requestSignals = [
-  {
-    name: 'server-errors'
-    unit: 'Percent'
-    value: 'iff(Observed < ${tuning.minimumSamples}, real(null), 100.0 * Failed / Requests)'
-    rules: errorRules
-  }
-  { name: 'latency-p95', unit: 'MilliSeconds', value: 'iff(Observed < ${tuning.minimumSamples}, real(null), P95)', rules: latencyRules }
-  { name: 'sample-coverage', unit: 'Count', value: 'iff(Observed < ${tuning.minimumSamples}, 1.0, 0.0)', rules: coverageRules }
-]
+var queryDefaults = {
+  signalKind: 'LogAnalyticsQuery'
+  valueColumnName: 'value'
+  refreshInterval: refreshInterval
+  timeGrain: queryTimeGrain
+}
+var errorPercent = 'iff(Observed < ${tuning.minimumSamples}, real(null), 100.0 * Failed / Requests)'
+var latencyP95 = 'iff(Observed < ${tuning.minimumSamples}, real(null), P95)'
+var missingSamples = 'iff(Observed < ${tuning.minimumSamples}, 1.0, 0.0)'
+
+func requestQuery(template string, appIdJson string, role string, operation string, value string) string =>
+  replace(
+    replace(
+      replace(replace(template, '__ROLE_JSON__', string([role])), '__APP_ID_JSON__', appIdJson),
+      '__OPERATION__',
+      operation
+    ),
+    '__VALUE__',
+    value
+  )
+
+func podQuery(template string, clusterId string, namespace string, service string) string =>
+  replace(
+    replace(
+      replace(template, '__CLUSTER_ID_JSON__', string([clusterId])),
+      '__NAMESPACE_JSON__',
+      string([namespace])
+    ),
+    '__SERVICE_JSON__',
+    string([service])
+  )
+
+func sqlQuery(template string, appIdJson string, role string) string =>
+  replace(replace(template, '__ROLE_JSON__', string([role])), '__APP_ID_JSON__', appIdJson)
+
+// Front Door carries the public read test, and AKS the read errors, rather than an overall 5XX
+// signal. Failed adjustments must reach the root only through Adjust stock and its Limited impact.
+var logSignals = {
+  'front-door': tuning.syntheticReadEnabled
+    ? [
+        union(queryDefaults, {
+          name: 'synthetic-read-errors'
+          queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
+          dataUnit: 'Percent'
+          evaluationRules: errorRules
+        })
+        union(queryDefaults, {
+          name: 'synthetic-read-coverage'
+          queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
+          dataUnit: 'Count'
+          evaluationRules: coverageRules
+        })
+      ]
+    : []
+  apim: []
+  aks: [
+    union(queryDefaults, {
+      name: 'running-inventory-pods'
+      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, inventoryServiceName)
+      dataUnit: 'Count'
+      evaluationRules: podRules
+    })
+    union(queryDefaults, {
+      name: 'read-server-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+    union(queryDefaults, {
+      name: 'read-latency-p95'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', latencyP95)
+      dataUnit: 'MilliSeconds'
+      evaluationRules: latencyRules
+    })
+  ]
+  'inventory-sql': [
+    union(queryDefaults, {
+      name: 'sql-client-failures'
+      queryText: sqlQuery(dependencyTemplate, appIdJson, inventoryRoleName)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+  ]
+  'stock-adjustment': [
+    union(queryDefaults, {
+      name: 'server-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+    union(queryDefaults, {
+      name: 'latency-p95'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', latencyP95)
+      dataUnit: 'MilliSeconds'
+      evaluationRules: latencyRules
+    })
+    union(queryDefaults, {
+      name: 'sample-coverage'
+      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', missingSamples)
+      dataUnit: 'Count'
+      evaluationRules: coverageRules
+    })
+  ]
+  'catalog-api': [
+    union(queryDefaults, {
+      name: 'running-pods'
+      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, catalogServiceName)
+      dataUnit: 'Count'
+      evaluationRules: podRules
+    })
+    union(queryDefaults, {
+      name: 'server-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, catalogRoleName, 'catalog', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+    union(queryDefaults, {
+      name: 'readiness-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, catalogRoleName, 'readiness', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+  ]
+  'catalog-sql': [
+    union(queryDefaults, {
+      name: 'sql-client-failures'
+      queryText: sqlQuery(dependencyTemplate, appIdJson, catalogRoleName)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+  ]
+}
 
 // The service creates a root whose entity name equals the model name.
 resource root 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = {
@@ -323,141 +437,17 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
               }
             }
           : {},
-        entity.kind != 'infrastructure'
-          ? {
+        empty(logSignals[entity.name])
+          ? {}
+          : {
               azureLogAnalytics: {
                 authenticationSetting: authentication.name
                 logAnalyticsWorkspaceResourceId: workspace.id
-                signals: entity.kind == 'database'
-                  ? [
-                      {
-                        name: 'sql-client-failures'
-                        signalKind: 'LogAnalyticsQuery'
-                        queryText: replace(
-                          replace(dependencyTemplate, '__ROLE_JSON__', string([roles[entity.role]])),
-                          '__APP_ID_JSON__',
-                          appIdJson
-                        )
-                        valueColumnName: 'value'
-                        dataUnit: 'Percent'
-                        refreshInterval: refreshInterval
-                        timeGrain: queryTimeGrain
-                        evaluationRules: errorRules
-                      }
-                    ]
-                  : concat(
-                      map(requestSignals, signal => {
-                        name: signal.name
-                        signalKind: 'LogAnalyticsQuery'
-                        queryText: replace(
-                          replace(
-                            replace(
-                              replace(requestTemplate, '__ROLE_JSON__', string([roles[entity.role]])),
-                              '__APP_ID_JSON__',
-                              appIdJson
-                            ),
-                            '__OPERATION__',
-                            entity.kind == 'operation' ? entity.operation : 'readiness'
-                          ),
-                          '__VALUE__',
-                          signal.value
-                        )
-                        valueColumnName: 'value'
-                        dataUnit: signal.unit
-                        refreshInterval: refreshInterval
-                        timeGrain: queryTimeGrain
-                        evaluationRules: signal.rules
-                      }),
-                      entity.kind == 'service'
-                        ? [
-                            {
-                              name: 'running-pods'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(
-                                replace(
-                                  replace(podTemplate, '__CLUSTER_ID_JSON__', string([aks.id])),
-                                  '__NAMESPACE_JSON__',
-                                  string([kubernetesNamespace])
-                                ),
-                                '__SERVICE_JSON__',
-                                string([services[entity.role]])
-                              )
-                              valueColumnName: 'value'
-                              dataUnit: 'Count'
-                              refreshInterval: refreshInterval
-                              timeGrain: queryTimeGrain
-                              evaluationRules: podRules
-                            }
-                          ]
-                        : [],
-                      entity.name == 'catalog-api'
-                        ? [
-                            {
-                              name: 'catalog-server-errors'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(
-                                replace(
-                                  replace(
-                                    replace(requestTemplate, '__ROLE_JSON__', string([catalogRoleName])),
-                                    '__APP_ID_JSON__',
-                                    appIdJson
-                                  ),
-                                  '__OPERATION__',
-                                  'catalog'
-                                ),
-                                '__VALUE__',
-                                requestSignals[0].value
-                              )
-                              valueColumnName: 'value'
-                              dataUnit: 'Percent'
-                              refreshInterval: refreshInterval
-                              timeGrain: queryTimeGrain
-                              evaluationRules: errorRules
-                            }
-                          ]
-                        : [],
-                      entity.name == 'stock-read' && tuning.syntheticReadEnabled
-                        ? [
-                            {
-                              name: 'synthetic-read-errors'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
-                              valueColumnName: 'value'
-                              dataUnit: 'Percent'
-                              refreshInterval: refreshInterval
-                              timeGrain: queryTimeGrain
-                              evaluationRules: errorRules
-                            }
-                            {
-                              name: 'synthetic-read-coverage'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
-                              valueColumnName: 'value'
-                              dataUnit: 'Count'
-                              refreshInterval: refreshInterval
-                              timeGrain: queryTimeGrain
-                              evaluationRules: coverageRules
-                            }
-                          ]
-                        : []
-                    )
+                signals: logSignals[entity.name]
               }
             }
-          : {}
       )
     }
-  }
-]
-
-resource operationRelationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11-01' = [
-  for operation in ['stock-read', 'stock-adjustment']: {
-    parent: healthModel
-    name: 'root-to-${operation}'
-    properties: {
-      parentEntityName: root.name
-      childEntityName: operation
-    }
-    dependsOn: [entities]
   }
 ]
 
@@ -466,7 +456,7 @@ resource relationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11
     parent: healthModel
     name: '${relationship.parent}-to-${relationship.child}'
     properties: {
-      parentEntityName: relationship.parent
+      parentEntityName: relationship.parent == 'root' ? root.name : relationship.parent
       childEntityName: relationship.child
     }
     dependsOn: [entities]

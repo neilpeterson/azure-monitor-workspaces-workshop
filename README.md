@@ -59,39 +59,38 @@ flowchart LR
 
 ### Health-model architecture
 
-The health model answers **"Can users read and adjust stock?"**, rather than just
-"Are the Azure resources running?" It is a health dependency graph, not another
-application request path. Each operation, service, or resource is an **entity**;
-telemetry-based **signals** determine its health.
+The health model answers **"Is the inventory system working for its users?"** It is
+a health dependency graph, not another application request path. Each operation,
+service, or resource is an **entity**; telemetry-based **signals** determine its
+health.
 
 ```mermaid
 flowchart TB
-    Root["Overall inventory workload health<br/>Rolls up the two operations"]
-    Root --> Read["Read stock"]
-    Root --> Adjust["Adjust stock"]
-    Read --> Shared["Shared dependencies<br/>Front Door + APIM + AKS<br/>Inventory API + Inventory SQL"]
-    Adjust --> Shared
-    Adjust --> CatalogHealth["Adjustment-only dependencies<br/>Catalog API + Catalog SQL"]
+    Root["Inventory workload"]
+    Root --> AFD["Front Door"]
+    Root --> APIM["API Management"]
+    Root --> AKS["AKS"]
+    Root --> InvDB["Inventory DB"]
+    Root -.->|"Limited impact"| Adjust["Adjust stock"]
+    Adjust --> CatAPI["Catalog API"]
+    CatAPI --> CatDB["Catalog DB"]
 ```
 
 **How to read it:** Arrows point down to what an entity depends on; health rolls
-up in the opposite direction. Both operations need the shared dependencies, but
-only adjustments need Catalog. The bottom boxes group dependencies for clarity;
-the deployed model tracks them individually.
+up in the opposite direction. Reading stock is the workload's main job and needs
+everything directly under the workload. Only adjusting stock needs Catalog.
 
-**What drives the health states:** Request errors and latency measure each
-operation. Readiness checks and pod counts assess the APIs; SQL availability, DTU
-use and client failures assess the databases; Front Door origin metrics, APIM
-gateway capacity and Azure Resource Health assess the infrastructure. A public availability test also
-calls `GET /stock/SKU-1001` through Front Door to check the read path end to end.
-These signals use Azure Monitor metrics and application/pod telemetry in Log
-Analytics, evaluated against configured thresholds. Missing evidence can produce
-an **Unknown** state; it is not treated as proof of health.
+**What drives the health states:** Front Door uses origin health and a public
+`GET /stock/SKU-1001` test; API Management uses gateway capacity; AKS uses the
+Inventory API's pod count, read errors and latency; the databases use availability,
+DTU use and client failures. Adjust stock measures adjustment errors and latency,
+and Catalog API its requests, readiness and pods. Missing evidence can produce an
+**Unknown** state; it is not treated as proof of health.
 
-**Example:** A Catalog failure can make Adjust stock **Unhealthy** while Read
-stock stays **Healthy**. The overall workload becomes **Degraded**, showing
-partial availability instead of reporting the whole application as down. If reads
-fail, the workload becomes **Unhealthy**, because reading stock is its main job.
+**Example:** A Catalog failure makes Catalog API and Adjust stock **Unhealthy**.
+Limited impact lowers that by one level, so the workload becomes **Degraded**:
+partially available, because people can still read stock. If reads fail, the
+workload becomes **Unhealthy**.
 See [health-model configuration](docs/health-model.md) for detailed signals and rollup.
 
 ## Test the deployed API

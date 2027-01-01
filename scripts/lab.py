@@ -339,7 +339,7 @@ def health_report(config, *, expected_state=None):
                 if "coverage" in signal["name"] and status.get("value") != 0:
                     issues.append(f"{label}: insufficient traffic or synthetic results")
         report.append({"entity": name, "state": props.get("healthState", "Unknown")})
-    expected_count = 29 if settings["syntheticReadEnabled"] else 27
+    expected_count = 23 if settings["syntheticReadEnabled"] else 21
     if count != expected_count:
         issues.append(f"Expected {expected_count} signals, observed {count}")
     root = next((item["state"] for item in report if item["entity"] == root_name), "Unknown")
@@ -866,7 +866,7 @@ def runtime_actions(config, actions, args):
             annotate_health(config, "Application rollout completed")
         elif action == "fault":
             annotate_health(config, f"Fault configured: errorRate={args.error_rate}, latencyMs={args.latency_ms}",
-                            f"{args.service}-api")
+                            "aks" if args.service == "inventory" else "catalog-api")
         elif action == "reset":
             annotate_health(config, "Fault reset completed")
 
