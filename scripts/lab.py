@@ -316,7 +316,7 @@ def apim_public_access_disabled(config, deps):
     return service.get("publicNetworkAccess") == "Disabled"
 
 
-def complete_private_link(config, apim, afd, *, attempts=120, interval=10):
+def complete_private_link(config, apim, afd, *, attempts=360, interval=10):
     """Approve only this origin's uniquely marked request, then close public access."""
     group_prefix = (
         f"/subscriptions/{config['deployment']['subscriptionId']}/resourceGroups/"
