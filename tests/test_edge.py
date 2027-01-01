@@ -134,6 +134,16 @@ class CompiledEdgeContracts(unittest.TestCase):
         self.assertIn("if(equals(parameters('skuName'), 'Developer'), createObject('customProperties'", properties)
         self.assertNotIn("Internet", str(self.templates["network"]["variables"]["premiumApimOutboundRules"]))
 
+    def test_apim_wildcard_ports_use_singular_property_without_changing_numeric_ranges(self):
+        nsg = next(resource for resource in self.resources("network", "Microsoft.Network/networkSecurityGroups")
+                   if "-apim" in resource["name"])
+        self.assertIn(
+            "if(contains(lambdaVariables('rule').ports, '*'), "
+            "createObject('destinationPortRange', '*'), "
+            "createObject('destinationPortRanges', lambdaVariables('rule').ports))",
+            nsg["properties"]["securityRules"],
+        )
+
     def test_apim_exposes_only_one_probe_operation_and_redacts_telemetry(self):
         for api in self.resources("apim", "Microsoft.ApiManagement/service/apis"):
             self.assertFalse(api["properties"]["subscriptionRequired"])

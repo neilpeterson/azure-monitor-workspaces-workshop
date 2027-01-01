@@ -90,7 +90,9 @@ resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           access: 'Allow'
           protocol: rule.protocol
           sourcePortRange: '*'
-          destinationPortRanges: rule.ports
+          ...(contains(rule.ports, '*')
+            ? { destinationPortRange: '*' }
+            : { destinationPortRanges: rule.ports })
           sourceAddressPrefix: apimSubnetAddressPrefix
           destinationAddressPrefix: rule.destination
         }
