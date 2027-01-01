@@ -365,6 +365,9 @@ def complete_private_link(config, apim, afd, *, attempts=120, interval=10):
             if (not connection_id.casefold().startswith(prefix)
                     or "/" in connection_id[len(prefix):] or not connection_id[len(prefix):]):
                 raise LabError("Private endpoint connection is outside the expected APIM resource")
+            provisioning = connection["properties"].get("provisioningState")
+            if provisioning == "Failed":
+                raise LabError("APIM private endpoint provisioning failed; inspect it before retrying")
             state = connection["properties"]["privateLinkServiceConnectionState"]["status"]
             if state == "Pending":
                 if connection_id not in submitted:
@@ -376,6 +379,9 @@ def complete_private_link(config, apim, afd, *, attempts=120, interval=10):
                     submitted.add(connection_id)
             elif state != "Approved":
                 raise LabError("APIM private endpoint is not pending/approved; inspect it before retrying")
+            elif link.get("status") is None and provisioning == "Succeeded":
+                # Some AFD responses omit status; the matched APIM connection is authoritative.
+                break
         if attempt + 1 < attempts:
             time.sleep(interval)
     else:

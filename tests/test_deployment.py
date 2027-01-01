@@ -81,13 +81,21 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(json.loads(lockdown[-1]), {"properties": {"publicNetworkAccess": "Disabled"}})
 
     def test_private_link_rerun_does_not_reapprove_or_reopen(self):
-        config, apim, afd, _, approved, _, service = self.private_link_fixture()
-        with patch.object(lab, "az_json", side_effect=[approved, service, service]), patch.object(lab, "az") as azure:
-            lab.complete_private_link(config, apim, afd, attempts=1, interval=0)
-        azure.assert_not_called()
+        for missing_origin_status in (False, True):
+            config, apim, afd, _, approved, connection, service = self.private_link_fixture()
+            responses = [approved]
+            if missing_origin_status:
+                del approved["properties"]["sharedPrivateLinkResource"]["status"]
+                connection["properties"]["privateLinkServiceConnectionState"]["status"] = "Approved"
+                connection["properties"]["provisioningState"] = "Succeeded"
+                responses.append({"value": [connection]})
+            responses += [service, service]
+            with self.subTest(missing_origin_status=missing_origin_status), patch.object(lab, "az_json", side_effect=responses), patch.object(lab, "az") as azure:
+                lab.complete_private_link(config, apim, afd, attempts=1, interval=0)
+            azure.assert_not_called()
 
     def test_private_link_never_approves_unrelated_ambiguous_or_rejected_requests(self):
-        for case in ("unrelated", "ambiguous", "rejected", "foreign-id", "wrong-origin"):
+        for case in ("unrelated", "ambiguous", "rejected", "foreign-id", "failed", "wrong-origin"):
             config, apim, afd, pending, _, connection, _ = self.private_link_fixture()
             connections = [connection]
             if case == "unrelated":
@@ -98,6 +106,8 @@ class DeploymentTests(unittest.TestCase):
                 connection["properties"]["privateLinkServiceConnectionState"]["status"] = "Rejected"
             elif case == "foreign-id":
                 connection["id"] = "/subscriptions/other/privateEndpointConnections/unrelated"
+            elif case == "failed":
+                connection["properties"]["provisioningState"] = "Failed"
             else:
                 pending["properties"]["sharedPrivateLinkResource"]["privateLink"]["id"] = "/other"
             with self.subTest(case=case), patch.object(lab, "az_json", side_effect=[pending, {"value": connections}]), patch.object(lab, "az") as azure:
