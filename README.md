@@ -4,17 +4,95 @@ A small inventory system for testing [Azure Monitor health models](https://learn
 
 ## Quickstart
 
-Work from the repository root on `staging`. Complete the
-[one-time setup](docs/workshop.md#before-deploying): Azure login, required tools,
-Python dependencies, and the ignored `infra/parameters/local.bicepparam`.
+Follow these steps from the repository root to deploy the lab and reach the
+Inventory API through Front Door. Health models remain a later, separate phase.
 **No local Docker is required. Azure resources incur charges.**
+
+### 1. Prepare your workstation and Azure access
+
+Install Azure CLI 2.86+, Python 3.12+, Git, Make, Trivy, kubectl, kubelogin, and
+[ODBC Driver 18 for SQL Server](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server).
+Use an Azure account with resource-deployment and role-assignment permissions,
+and configure that account as the SQL administrator for bootstrap. You also need
+an existing Entra group containing your account for AKS administration.
+Check [regional availability and quota](docs/workshop.md#before-deploying).
+
+```bash
+git switch staging
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r services/requirements-dev.txt \
+  -r services/catalog/requirements.txt -r services/inventory/requirements.txt
+az login --tenant '<TENANT_ID>'
+az bicep upgrade
+```
+
+Bicep must be 0.44.1 or newer. Register the deployment's resource providers in
+your target subscription if they are not already registered:
+
+```bash
+for provider in Microsoft.Insights Microsoft.OperationalInsights Microsoft.Network \
+  Microsoft.ContainerRegistry Microsoft.Authorization Microsoft.ContainerService \
+  Microsoft.ManagedIdentity Microsoft.Sql Microsoft.Cdn Microsoft.ApiManagement Microsoft.App
+do
+  az provider register --namespace "$provider" --subscription '<SUBSCRIPTION_ID>' --wait
+done
+```
+
+### 2. Configure the lab
+
+Create the ignored local parameter file **only if it does not already exist**:
+
+```bash
+test -f infra/parameters/local.bicepparam || \
+  cp infra/parameters/lab.example.bicepparam infra/parameters/local.bicepparam
+```
+
+Edit `infra/parameters/local.bicepparam` and replace the placeholders: subscription,
+tenant, supported region and AKS version, new isolated resource-group/name prefix,
+owner, developer object ID and public IPv4 `/32`, AKS administrator group, SQL
+administrator, APIM publisher, and SRE Agent settings. Add shared-resource
+exclusions as described in the [parameter guidance](docs/workshop.md#before-deploying).
+Keep real identifiers in this ignored file; do not commit it.
+
+Your workstation must retain the configured public egress IP throughout deployment
+for ACR scanning, SQL bootstrap, and AKS access. Commit any tracked source changes
+before proceeding; remote image builds use committed sources.
+
+If recreating a deleted lab, [APIM soft-delete](https://learn.microsoft.com/azure/api-management/soft-delete)
+reserves its name for 48 hours. Purge only the deleted lab instance, or wait for
+retention to expire, before reusing that name.
+
+### 3. Deploy everything
+
+Run these commands in order. They use `infra/parameters/local.bicepparam`:
 
 | Command | What it does |
 | --- | --- |
 | `make check` | Compile Bicep/parameters and run local tests; creates no Azure resources. |
-| `make deploy` | Deploy the full lab: infrastructure, images, SQL bootstrap, AKS workloads, and API smoke checks. |
+| `make deploy` | Deploy infrastructure; build both images in ACR and scan them with Trivy; initialize SQL; generate/apply AKS manifests using scanned image digests; wait for readiness; run public API read/write smoke checks. |
 
-Run these in order. Image builds require committed source changes.
+No separate image-build or manifest-deployment commands are needed. Wait for
+`make deploy` to finish successfully; provisioning APIM can take a long time.
+If it fails, follow [troubleshooting](docs/troubleshooting.md) rather than
+assuming the API is ready.
+
+### 4. Call the public API
+
+Use the same subscription and resource group as your local parameter file:
+
+```bash
+API_URL="$(az deployment group show \
+  --subscription '<SUBSCRIPTION_ID>' \
+  --resource-group '<RESOURCE_GROUP>' \
+  --name workshop-afd \
+  --query properties.outputs.result.value.endpointUrl --output tsv)" &&
+curl --fail-with-body -sS -w '\nHTTP %{http_code}\n' "$API_URL/stock"
+```
+
+Expect **HTTP 200** and stock JSON. No bearer token or API key is required in this
+temporary anonymous lab; use disposable data only. The public URL serves Inventory,
+not Catalog, `/docs`, or the internal health endpoints. See
+[API examples](#test-the-deployed-api) for individual items and stock adjustments.
 
 ## Target architecture
 
@@ -71,12 +149,9 @@ Use disposable lab data only; restoring authentication is tracked in `TASKS.md`.
 
 ## Test the deployed API
 
-Replace the hostname placeholder with your endpoint, or use the discovery command
-below. No bearer token or API key is needed:
+Use `API_URL` from the quickstart. No bearer token or API key is needed:
 
 ```bash
-API_URL="https://<FRONT_DOOR_HOSTNAME>"
-
 # Read all stock, one item, and its adjustment history (HTTP 200).
 curl --fail-with-body -sS "$API_URL/stock"
 curl --fail-with-body -sS "$API_URL/stock/SKU-1001"
@@ -104,16 +179,6 @@ These writes restore the quantity but leave adjustment-history records. If a
 request fails, inspect stock/history before retrying: POSTs are not idempotent.
 The shared business-request limit is 60/minute. Catalog, `/docs`, `/healthz`,
 and `/readyz` are not public APIM operations.
-
-For another deployment, discover its URL instead of using the lab URL above:
-
-```bash
-API_URL="$(az deployment group show \
-  --subscription '<SUBSCRIPTION_ID>' \
-  --resource-group '<RESOURCE_GROUP>' \
-  --name workshop-afd \
-  --query properties.outputs.result.value.endpointUrl --output tsv)"
-```
 
 ## Created resources
 
