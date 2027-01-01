@@ -164,7 +164,7 @@ Public ARM resource types support the complete model:
 
 There is no invented standalone `signals` or `rollups` resource. The root entity
 has the model's name, as in Microsoft's Bicep quickstart. The module configures
-the auto-created root and creates nine additional entities, nine
+the auto-created root and creates nine additional entities, ten
 relationships, and a system-assigned identity. No discovery, notifications,
 action groups, automation, or health alerts are enabled.
 
@@ -185,10 +185,11 @@ Inventory workload (WorstOf)
 ├── Front Door
 ├── API Management
 ├── AKS
-├── Inventory service   (the Inventory API service)
-│   └── Inventory DB
 ├── Read stock
-└── Adjust stock        (Limited impact)
+│   └── Inventory service   (the Inventory API service)
+│       └── Inventory DB
+└── Adjust stock            (Limited impact)
+    ├── Inventory service   [shared entity]
     └── Catalog API
         └── Catalog DB
 ```
@@ -200,7 +201,8 @@ it reaches the root one level less severe. Unhealthy adjustments make the worklo
 Degraded, and merely Degraded adjustments do not change it, so inspect Adjust stock
 directly as well. Every other impact is Standard.
 
-Neither operation is linked to the shared resources, which keeps the graph simple.
+Both operations depend on Inventory service, so losing it or its database marks both
+Unhealthy. Neither is linked to Front Door, APIM or AKS, which keeps the graph simple.
 The public read test measures the whole read path. No such test exists for
 adjustments, so an outage that blocks all requests shows on Adjust stock only as
 missing samples (Degraded); the failed resource itself still marks the workload.

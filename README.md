@@ -70,17 +70,18 @@ flowchart TB
     Root --> AFD["Front Door"]
     Root --> APIM["API Management"]
     Root --> AKS["AKS"]
-    Root --> InvAPI["Inventory service"]
-    InvAPI --> InvDB["Inventory DB"]
     Root --> Read["Read stock"]
     Root -.->|"Limited impact"| Adjust["Adjust stock"]
+    Read --> InvAPI["Inventory service"]
+    Adjust --> InvAPI
+    InvAPI --> InvDB["Inventory DB"]
     Adjust --> CatAPI["Catalog API"]
     CatAPI --> CatDB["Catalog DB"]
 ```
 
 **How to read it:** Arrows point down to what an entity depends on; health rolls
 up in the opposite direction. Read stock and Adjust stock show what users can do;
-the other entities show why. Only adjusting stock needs Catalog.
+the other entities show why. Both operations need Inventory service; only adjusting stock needs Catalog.
 
 **What drives the health states:** Read stock uses a public `GET /stock/SKU-1001`
 test plus read errors and latency. Front Door uses origin health; API Management

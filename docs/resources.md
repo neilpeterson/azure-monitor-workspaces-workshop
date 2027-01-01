@@ -136,7 +136,7 @@ updates them independently using the same parameter file and deployment outputs:
 | Resource / configuration | Purpose |
 | --- | --- |
 | `<HEALTH_MODEL>` (`Microsoft.CloudHealth/healthmodels`) | Operation-aware workload health with a system-assigned identity. |
-| Model children | One authentication setting, ten entities including the root, nine relationships, nineteen paid metric/log signals and four free Resource Health signals with default settings. |
+| Model children | One authentication setting, ten entities including the root, ten relationships, nineteen paid metric/log signals and four free Resource Health signals with default settings. |
 | Six role assignments | Reader on Front Door, APIM, AKS and each SQL database; Monitoring Reader on the existing workspace. |
 | `<HEALTH_MODEL>-stock-read` (`Microsoft.Insights/webtests`) | Standard HTTPS GET test through Front Door, linked to existing Application Insights; three test locations, every five minutes per location. |
 | Data annotations | Deployment, fault-configuration and reset events on model entities; these are data, not additional resources. |

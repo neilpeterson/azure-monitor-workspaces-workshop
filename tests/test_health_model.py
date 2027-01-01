@@ -35,9 +35,10 @@ class HealthGraphTests(unittest.TestCase):
 
     def test_graph_matches_agreed_layout(self):
         self.assertEqual(self.children, {
-            "root": {"front-door", "apim", "aks", "inventory-api", "stock-read", "stock-adjustment"},
+            "root": {"front-door", "apim", "aks", "stock-read", "stock-adjustment"},
+            "stock-read": {"inventory-api"},
             "inventory-api": {"inventory-sql"},
-            "stock-adjustment": {"catalog-api"},
+            "stock-adjustment": {"inventory-api", "catalog-api"},
             "catalog-api": {"catalog-sql"},
         })
 
@@ -73,6 +74,12 @@ class HealthGraphTests(unittest.TestCase):
         for failed, expected in cases:
             with self.subTest(failed=failed):
                 self.assertEqual(self.state("root", failed), expected)
+
+    def test_inventory_outage_marks_both_operations_unhealthy(self):
+        for failed in ("inventory-api", "inventory-sql"):
+            for operation in ("stock-read", "stock-adjustment"):
+                with self.subTest(failed=failed, operation=operation):
+                    self.assertEqual(self.state(operation, {failed: 2}), 2)
 
     def test_graph_has_no_missing_or_disconnected_entities(self):
         names = [entity["name"] for entity in self.graph["entities"]]

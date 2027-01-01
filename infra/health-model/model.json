@@ -14,10 +14,11 @@
     {"parent": "root", "child": "front-door"},
     {"parent": "root", "child": "apim"},
     {"parent": "root", "child": "aks"},
-    {"parent": "root", "child": "inventory-api"},
     {"parent": "inventory-api", "child": "inventory-sql"},
     {"parent": "root", "child": "stock-read"},
     {"parent": "root", "child": "stock-adjustment"},
+    {"parent": "stock-read", "child": "inventory-api"},
+    {"parent": "stock-adjustment", "child": "inventory-api"},
     {"parent": "stock-adjustment", "child": "catalog-api"},
     {"parent": "catalog-api", "child": "catalog-sql"}
   ]
