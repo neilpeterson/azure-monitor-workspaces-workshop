@@ -3,7 +3,7 @@
     {"name": "front-door", "displayName": "Front Door"},
     {"name": "apim", "displayName": "API Management"},
     {"name": "aks", "displayName": "AKS"},
-    {"name": "inventory-api", "displayName": "Manage stock"},
+    {"name": "inventory-api", "displayName": "Inventory service"},
     {"name": "inventory-sql", "displayName": "Inventory DB"},
     {"name": "stock-read", "displayName": "Read stock"},
     {"name": "stock-adjustment", "displayName": "Adjust stock", "impact": "Limited"},

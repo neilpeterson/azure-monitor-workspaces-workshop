@@ -185,7 +185,7 @@ Inventory workload (WorstOf)
 ├── Front Door
 ├── API Management
 ├── AKS
-├── Manage stock        (the Inventory API service)
+├── Inventory service   (the Inventory API service)
 │   └── Inventory DB
 ├── Read stock
 └── Adjust stock        (Limited impact)
@@ -228,7 +228,7 @@ insufficient request evidence).
 | --- | --- | --- | --- |
 | Read stock: public read test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
 | Read stock: public read test coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
-| Manage stock: running Inventory API pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
+| Inventory service: running Inventory API pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
 | Read stock: errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
 | Read stock: p95 | >=1000 ms | >=3000 ms | Same requests |
 | Adjust stock: errors and p95 | same as reads | same as reads | Inventory AppRequests for POST `/stock/*/adjustments`, excluding business 4xx |
