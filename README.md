@@ -25,7 +25,9 @@ Commit tracked source changes before deploying.
 
 The request path below shows the Premium v2 configuration. Build, registry, and
 SRE resources are omitted for clarity; they remain part of the lab. APIM and AKS
-share the lab's private application network.
+share the lab's private application network. The SQL private endpoint is in that
+same VNet's `private-endpoints` subnet. Azure SQL itself runs outside the VNet;
+both databases share one logical server and are reached through that endpoint.
 
 Stock reads use Inventory and its database. Adjustments also call Catalog and
 its database. Public API access is anonymous for this lab.
@@ -43,14 +45,16 @@ flowchart LR
         Gateway["AKS<br/>Private gateway"]
         Inventory["AKS<br/>Inventory API"]
         Catalog["AKS<br/>Catalog API"]
+        SqlEndpoint["SQL private endpoint<br/>private-endpoints subnet"]
         APIM -->|HTTP| Gateway
         Gateway -->|HTTP| Inventory
         Inventory -->|"HTTP / adjustments only"| Catalog
+        Inventory -->|TLS| SqlEndpoint
+        Catalog -->|TLS| SqlEndpoint
     end
 
     AFD -->|"HTTPS / Private Link"| APIM
-    Inventory -->|"TLS / private endpoint"| InventoryDB["Inventory SQL"]
-    Catalog -->|"TLS / private endpoint"| CatalogDB["Catalog SQL"]
+    SqlEndpoint -->|"Private Link / TLS"| SQL["Azure SQL logical server<br/>Inventory + Catalog databases"]
 ```
 
 ### Health-model architecture
