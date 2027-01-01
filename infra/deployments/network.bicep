@@ -7,6 +7,7 @@ module network '../network/main.bicep' = {
   params: {
     namePrefix: config.deployment.namePrefix
     location: config.deployment.location
+    apimSkuName: config.apim.skuName
     publicIpTag: config.network.?publicIpTag ?? ''
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     vnetAddressPrefix: config.network.vnetAddressPrefix
@@ -22,6 +23,7 @@ module network '../network/main.bicep' = {
 }
 
 output result object = {
+  apimSkuName: config.apim.skuName
   virtualNetworkResourceId: network.outputs.virtualNetworkResourceId
   aksSubnetId: network.outputs.aksSubnetResourceId
   apimSubnetId: network.outputs.apimSubnetResourceId

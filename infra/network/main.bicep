@@ -2,6 +2,8 @@ targetScope = 'resourceGroup'
 
 param namePrefix string
 param location string
+@allowed(['Developer', 'PremiumV2'])
+param apimSkuName string = 'Developer'
 @description('Optional FirstPartyUsage IP allocation tag, not an NSG rule or resource metadata tag.')
 param publicIpTag string = ''
 param workspaceResourceId string
@@ -37,13 +39,24 @@ var apimOutboundRules = [
   { name: 'PlatformActivation', priority: 210, destination: 'AzureCloud', ports: ['1688'], protocol: 'Tcp' }
 ]
 
+var premiumApimOutboundRules = [
+  { name: 'PrivateGateway', priority: 100, destination: aksSubnetAddressPrefix, ports: ['80'], protocol: 'Tcp' }
+  { name: 'KeyVault', priority: 130, destination: 'AzureKeyVault', ports: ['443'], protocol: 'Tcp' }
+  { name: 'Entra', priority: 140, destination: 'AzureActiveDirectory', ports: ['443'], protocol: 'Tcp' }
+  { name: 'Monitor', priority: 150, destination: 'AzureMonitor', ports: ['443'], protocol: 'Tcp' }
+  { name: 'Dns', priority: 160, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
+  { name: 'InternalPlatform', priority: 170, destination: apimSubnetAddressPrefix, ports: ['*'], protocol: '*' }
+]
+var privateApim = apimSkuName == 'PremiumV2'
+
 resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
   name: 'nsg-${namePrefix}-apim'
   location: location
   tags: tags
   properties: {
     securityRules: concat(
-      map(apimInboundRules, rule => {
+      // Premium v2 uses the NSG's default VNet/load-balancer inbound rules, not public AFD sources.
+      map(privateApim ? [] : apimInboundRules, rule => {
         name: rule.name
         properties: {
           priority: rule.priority
@@ -56,7 +69,7 @@ resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           destinationAddressPrefix: apimSubnetAddressPrefix
         }
       }),
-      [{
+      privateApim ? [] : [{
         name: 'DenyOtherInbound'
         properties: {
           priority: 4000
@@ -69,7 +82,7 @@ resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           destinationAddressPrefix: '*'
         }
       }],
-      map(apimOutboundRules, rule => {
+      map(privateApim ? premiumApimOutboundRules : apimOutboundRules, rule => {
         name: rule.name
         properties: {
           priority: rule.priority
@@ -252,7 +265,11 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
           networkSecurityGroup: { id: apimNsg.id }
           defaultOutboundAccess: false
           natGateway: { id: buildNat.id }
-          serviceEndpoints: [{ service: 'Microsoft.Storage' }]
+          serviceEndpoints: privateApim ? [] : [{ service: 'Microsoft.Storage' }]
+          delegations: privateApim ? [{
+            name: 'apim'
+            properties: { serviceName: 'Microsoft.ApiManagement/service' }
+          }] : []
         }
       }
       {

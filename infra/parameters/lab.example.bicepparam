@@ -39,6 +39,7 @@ param config = {
   }
   apim: {
     ...base.config.apim
+    skuName: 'Developer' // Or PremiumV2 for private Front Door connectivity.
     publisherName: '<PUBLISHER_NAME>'
     publisherEmail: '<PUBLISHER_EMAIL>'
   }

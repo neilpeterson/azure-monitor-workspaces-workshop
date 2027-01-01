@@ -25,6 +25,15 @@ Network Contributor assignment scoped to that IP. Tag values stay in ignored
 local parameters; both IPs use `FirstPartyUsage` and the lab's approved region.
 Superseded IPs are not automatically deleted by incremental deployments.
 
+Premium v2 networking is also a **source change awaiting fresh live validation**;
+the historical count above describes Developer mode. `config.apim.skuName` selects
+Developer/external VNet or PremiumV2/internal VNet. Premium v2 adds an APIM subnet
+delegation and a Front Door-managed private endpoint connection to APIM's Gateway.
+The managed endpoint is not a new customer-owned NIC/public IP in the lab group.
+`make deploy` handles approval and public-network-access lockdown; the exact FDID
+policy remains in both modes. No extra lab-VNet private DNS zone is needed for
+Front Door's managed Private Link connection.
+
 ## Lab resource group
 
 Names are placeholders; paths separated by `/` identify parent/child relationships.
@@ -33,7 +42,7 @@ declared directly in Bicep.
 
 | Resource name (masked) | Type | Purpose / owner |
 | --- | --- | --- |
-| `<APIM_NAME>` | API Management | Developer-tier gateway in the APIM subnet; forwards Front Door traffic to private AKS ingress. |
+| `<APIM_NAME>` | API Management | Developer/external VNet or Premium v2/internal VNet gateway; forwards Front Door traffic to private AKS ingress. |
 | `<FRONT_DOOR_PROFILE>` | Front Door profile | Premium public HTTPS entry point. |
 | `<FRONT_DOOR_PROFILE>/<FRONT_DOOR_ENDPOINT>` | Front Door endpoint | Azure-provided public hostname. |
 | `<WAF_POLICY>` | Front Door WAF policy | Managed request/bot rules in prevention mode. |
@@ -56,7 +65,7 @@ declared directly in Bicep.
 | `<SRE_AGENT_IDENTITY>` | Managed identity | SRE Agent's configured action identity. |
 | `<VNET_NAME>` | Virtual network | Connects APIM, AKS, private endpoints, and build compute. |
 | `<AKS_NSG>` | Network security group | Restricts application ingress to APIM and required load-balancer probes. |
-| `<APIM_NSG>` | Network security group | Front Door-only gateway ingress plus APIM platform dependencies. |
+| `<APIM_NSG>` | Network security group | Developer: Front Door-only gateway ingress and classic dependencies. Premium v2: default private VNet/probe ingress and scoped backend/platform egress. |
 | `<BUILD_NSG>` | Network security group | Build subnet isolation and required outbound access. |
 | `<BUILD_NAT_GATEWAY>` | NAT gateway | Explicit outbound access shared by build and APIM subnets. |
 | `<BUILD_PUBLIC_IP>` | Public IP | NAT egress address; not an application ingress endpoint. |
@@ -77,9 +86,9 @@ review child resources, extension resources, and platform-generated settings.
 
 | Parent | Children / configuration |
 | --- | --- |
-| VNet | `aks`, `apim`, `private-endpoints`, and `acr-build` subnets; NSG and NAT associations. Address ranges come from local parameters. |
-| Front Door | `apim` origin group and origin; `inventory` endpoint route; `inventory-waf` security-policy association. |
-| APIM | `inventory` API and four imported operations; `edge-health` API and `probe` operation; global/per-API policies; `azuremonitor` and `applicationinsights` loggers/diagnostics. |
+| VNet | `aks`, `apim`, `private-endpoints`, and `acr-build` subnets; NSG and NAT associations; Premium v2 delegates `apim` to `Microsoft.ApiManagement/service`. Address ranges come from local parameters. |
+| Front Door | `apim` origin group and origin; `inventory` endpoint route; `inventory-waf` security-policy association; Premium v2 origin uses a shared Private Link resource targeting APIM Gateway. |
+| APIM | `inventory` API and four imported operations; `edge-health` API and `probe` operation; global/per-API policies; `azuremonitor` and `applicationinsights` loggers/diagnostics; Premium v2 adds an approved Front Door private endpoint connection. |
 | ACR | `catalog-api` and `inventory-api` repositories, commit tags, scanned immutable digests, build-run history, developer-IP network rule. Images/history are data-plane artifacts, not separate ARM resources. |
 | AKS | `system` agent pool, OIDC/workload identity, Gateway API/app routing, Container Insights, platform add-ons, authorized developer IP; `ContainerInsightsExtension` DCR association. |
 | SQL | Entra administrator, `DeveloperOnly` firewall rule, `default` Proxy connection policy, server auditing, `current` transparent-data-encryption settings on both application databases. |
@@ -115,7 +124,7 @@ Pod/ReplicaSet names and counts change with rollouts or autoscaling.
 
 - Azure Monitor health model and its entities/signals: deferred follow-up.
 - A separate Azure Monitor workspace for managed Prometheus or Grafana.
-- Custom domains, application TLS certificates, and AFD-to-APIM Private Link.
+- Custom domains and application TLS certificates.
 - API caller-authentication app registrations.
 - SRE workload connectors, agent logic, or automated remediation.
 

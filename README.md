@@ -25,16 +25,16 @@ Azure Monitor health models remain a separate, deferred phase.
 
 ## Target architecture
 
-The public request path was validated in the deployed lab on 2026-12-31.
-The diagram includes the deferred health-model phase; remaining acceptance and
-control-review work is tracked in `TASKS.md`.
+The previous Developer-mode request path was validated on 2026-12-31.
+The diagram shows the new Premium v2 option, which still needs live validation
+after a fresh deployment. Health models remain deferred; see `TASKS.md`.
 
 ```mermaid
 flowchart TB
     Client["Anonymous client / lab only"] -->|HTTPS| AFD["Azure Front Door + WAF"]
 
     subgraph VNet["VNet-connected application tier"]
-        APIM["APIM Developer / external VNet mode"]
+        APIM["APIM Premium v2 / internal VNet injection"]
         subgraph AKS["AKS"]
             Gateway["Internal load balancer + Gateway API"]
             Inventory["Inventory API pod"]
@@ -45,7 +45,7 @@ flowchart TB
         APIM -->|"Private HTTP :80"| Gateway
     end
 
-    AFD -->|"HTTPS / NSG service tag + FDID policy"| APIM
+    AFD -->|"HTTPS / Private Link + FDID policy"| APIM
     Inventory -->|"TLS / private endpoint"| InventoryDB["Azure SQL / inventory database"]
     Catalog -->|"TLS / private endpoint"| CatalogDB["Azure SQL / catalog database"]
     ACR["Azure Container Registry"] -.->|"Image pull / private endpoint"| Inventory
@@ -64,8 +64,16 @@ telemetry, or the later health-model phase. Other resource diagnostics also feed
 Azure Monitor. SRE Agent sits outside the request path; workload integrations are
 not configured in this phase.
 
-APIM accepts gateway traffic only from `AzureFrontDoor.Backend` and checks the
-exact `X-Azure-FDID` in a global policy. There is no AFD-to-APIM Private Link.
+Choose `config.apim.skuName` in the ignored parameter file:
+
+| Value | Front Door to APIM | APIM networking |
+| --- | --- | --- |
+| `Developer` (shared default) | Public HTTPS, restricted by the AFD service-tag NSG and exact FDID policy | External VNet injection |
+| `PremiumV2` | HTTPS over Front Door-managed Private Link, retaining the FDID policy | Internal VNet injection, delegated subnet, public network access disabled after connection approval |
+
+`make deploy` handles the Premium v2 connection request, approval, and public-access
+lockdown automatically. This requires private-endpoint approval permissions.
+Premium v2 costs more and requires a fresh instance, not an in-place SKU change.
 Private application traffic uses HTTP for now; HTTPS is a follow-up, not implied
 by VNet isolation. SQL connections remain encrypted with Entra workload identity.
 Developer administration/bootstrap uses narrow public-IP exceptions for the AKS
@@ -128,7 +136,7 @@ on 2026-12-31.
 
 | Area | Resources |
 | --- | --- |
-| Public entry | Front Door Premium, endpoint/routing, WAF policy, APIM Developer. |
+| Public entry | Front Door Premium, endpoint/routing, WAF policy; APIM Developer or Premium v2 with managed Private Link. |
 | Applications | AKS, node pool, private gateway, separate Inventory/Catalog deployments. |
 | Images | ACR Premium, private endpoint, managed build pool (zero instances while idle). |
 | Data | Azure SQL server, `inventory` and `catalog` databases, private endpoint. |

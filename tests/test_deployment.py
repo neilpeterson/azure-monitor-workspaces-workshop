@@ -34,12 +34,152 @@ def configuration():
         "aks": {"adminGroupObjectIds": ["33333333-3333-3333-3333-333333333333"], "kubernetesVersion": "1.34"},
         "sqlAdmin": {"displayName": "admin", "objectId": "33333333-3333-3333-3333-333333333333", "principalType": "User"},
         "healthModel": {"location": "eastus2"},
-        "apim": {"publisherName": "Lab", "publisherEmail": "lab@example.com", "backendTransport": "http"},
+        "apim": {"skuName": "Developer", "publisherName": "Lab", "publisherEmail": "lab@example.com", "backendTransport": "http"},
         "sreAgent": {"name": "lab-sre", "location": "eastus2", "operatorObjectId": "33333333-3333-3333-3333-333333333333", "modelProvider": "MicrosoftFoundry"},
     }
 
 
 class DeploymentTests(unittest.TestCase):
+    def private_link_fixture(self):
+        config = configuration()
+        config["apim"]["skuName"] = "PremiumV2"
+        prefix = f"/subscriptions/{config['deployment']['subscriptionId']}/resourceGroups/{config['deployment']['resourceGroupName']}/providers"
+        apim_id = f"{prefix}/Microsoft.ApiManagement/service/apim-test-v2"
+        afd = {
+            "frontDoorId": "44444444-4444-4444-4444-444444444444",
+            "profileResourceId": f"{prefix}/Microsoft.Cdn/profiles/afd-test",
+            "apimResourceId": apim_id, "apimSkuName": "PremiumV2",
+        }
+        message = f"workshop-afd:{afd['frontDoorId']}"
+        apim = {"resourceId": apim_id, "privateLinkRequestMessage": message}
+        link = {"privateLink": {"id": apim_id}, "groupId": "Gateway", "requestMessage": message}
+        pending = {"properties": {"sharedPrivateLinkResource": {**link, "status": "Pending"}}}
+        approved = {"properties": {"sharedPrivateLinkResource": {**link, "status": "Approved"}}}
+        connection = {
+            "id": f"{apim_id}/privateEndpointConnections/expected",
+            "properties": {"privateLinkServiceConnectionState": {"status": "Pending", "description": message}},
+        }
+        service = {
+            "sku": {"name": "PremiumV2"},
+            "properties": {"virtualNetworkType": "Internal", "publicNetworkAccess": "Disabled", "provisioningState": "Succeeded"},
+        }
+        return config, apim, afd, pending, approved, connection, service
+
+    def test_private_link_approval_precedes_public_access_lockdown(self):
+        config, apim, afd, pending, approved, connection, disabled = self.private_link_fixture()
+        enabled = {**disabled, "properties": {**disabled["properties"], "publicNetworkAccess": "Enabled"}}
+        responses = [pending, {"value": [connection]}, pending, {"value": [connection]},
+                     approved, enabled, disabled]
+        with patch.object(lab, "az_json", side_effect=responses), patch.object(lab, "az") as azure:
+            lab.complete_private_link(config, apim, afd, attempts=3, interval=0)
+        approval, lockdown = [call.args for call in azure.call_args_list]
+        self.assertEqual(approval[:3], ("rest", "--method", "put"))
+        self.assertIn(connection["id"], approval[approval.index("--url") + 1])
+        self.assertEqual(json.loads(approval[-1])["properties"]["privateLinkServiceConnectionState"]["status"], "Approved")
+        self.assertEqual(lockdown[:3], ("rest", "--method", "patch"))
+        self.assertEqual(json.loads(lockdown[-1]), {"properties": {"publicNetworkAccess": "Disabled"}})
+
+    def test_private_link_rerun_does_not_reapprove_or_reopen(self):
+        config, apim, afd, _, approved, _, service = self.private_link_fixture()
+        with patch.object(lab, "az_json", side_effect=[approved, service, service]), patch.object(lab, "az") as azure:
+            lab.complete_private_link(config, apim, afd, attempts=1, interval=0)
+        azure.assert_not_called()
+
+    def test_private_link_never_approves_unrelated_ambiguous_or_rejected_requests(self):
+        for case in ("unrelated", "ambiguous", "rejected", "foreign-id", "wrong-origin"):
+            config, apim, afd, pending, _, connection, _ = self.private_link_fixture()
+            connections = [connection]
+            if case == "unrelated":
+                connection["properties"]["privateLinkServiceConnectionState"]["description"] = "another origin"
+            elif case == "ambiguous":
+                connections.append(connection)
+            elif case == "rejected":
+                connection["properties"]["privateLinkServiceConnectionState"]["status"] = "Rejected"
+            elif case == "foreign-id":
+                connection["id"] = "/subscriptions/other/privateEndpointConnections/unrelated"
+            else:
+                pending["properties"]["sharedPrivateLinkResource"]["privateLink"]["id"] = "/other"
+            with self.subTest(case=case), patch.object(lab, "az_json", side_effect=[pending, {"value": connections}]), patch.object(lab, "az") as azure:
+                with self.assertRaises(lab.LabError):
+                    lab.complete_private_link(config, apim, afd, attempts=1, interval=0)
+                azure.assert_not_called()
+
+    def test_private_link_requires_verified_public_access_lockdown(self):
+        config, apim, afd, _, approved, _, service = self.private_link_fixture()
+        service["properties"]["publicNetworkAccess"] = "Enabled"
+        with patch.object(lab, "az_json", return_value=service) as read, patch.object(lab, "az"):
+            read.side_effect = [approved, service, service]
+            with self.assertRaisesRegex(lab.LabError, "Timed out verifying"):
+                lab.complete_private_link(config, apim, afd, attempts=1, interval=0)
+
+    def test_premium_bootstrap_preserves_disabled_access_and_rejects_conversion(self):
+        config, _, afd, *_ = self.private_link_fixture()
+        deps = {"afd": afd, "network": {"apimSkuName": "PremiumV2"}}
+        service = {"id": afd["apimResourceId"], "sku": {"name": "PremiumV2"}, "virtualNetworkType": "Internal"}
+        for state, expected in (("Enabled", False), ("Disabled", True)):
+            with patch.object(lab, "az_json", return_value=[{**service, "publicNetworkAccess": state}]):
+                self.assertEqual(lab.apim_public_access_disabled(config, deps), expected)
+        with patch.object(lab, "az_json", return_value=[]):
+            self.assertFalse(lab.apim_public_access_disabled(config, deps))
+        service["sku"]["name"] = "Developer"
+        with patch.object(lab, "az_json", return_value=[service]):
+            with self.assertRaisesRegex(lab.LabError, "fresh APIM"):
+                lab.apim_public_access_disabled(config, deps)
+        deps["network"]["apimSkuName"] = "Developer"
+        with patch.object(lab, "az_json") as azure:
+            with self.assertRaisesRegex(lab.LabError, "Deploy network"):
+                lab.apim_public_access_disabled(config, deps)
+            azure.assert_not_called()
+
+    def test_private_link_completion_runs_only_for_premium_deploy_not_what_if(self):
+        for sku, what_if in (("PremiumV2", False), ("PremiumV2", True), ("Developer", False)):
+            config, apim, afd, *_ = self.private_link_fixture()
+            config["apim"]["skuName"] = sku
+            deps = {"afd": afd}
+            def azure_call(*args):
+                if args[:2] == ("bicep", "build-params"):
+                    return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
+                path = Path(args[args.index("--parameters") + 1][1:])
+                assignments = json.loads(path.read_text())["parameters"]
+                if sku == "PremiumV2":
+                    self.assertEqual(assignments["disablePublicNetworkAccess"], {"value": True})
+                else:
+                    self.assertNotIn("disablePublicNetworkAccess", assignments)
+                return "{}"
+            with self.subTest(sku=sku, what_if=what_if), patch.object(lab, "dependencies", return_value=deps), patch.object(lab, "parameter_binding", return_value=Path("apim.bicepparam")), patch.object(lab, "az", side_effect=azure_call), patch.object(lab, "outputs", return_value=apim), patch.object(lab, "apim_public_access_disabled", return_value=True) as access, patch.object(lab, "complete_private_link") as complete:
+                lab.deploy_component(config, "local.bicepparam", "apim", what_if=what_if)
+                if sku == "PremiumV2":
+                    access.assert_called_once_with(config, deps)
+                else:
+                    access.assert_not_called()
+                if sku == "PremiumV2" and not what_if:
+                    complete.assert_called_once_with(config, apim, afd)
+                else:
+                    complete.assert_not_called()
+
+    def test_apim_mode_validation(self):
+        config = configuration()
+        for sku in ("Developer", "PremiumV2"):
+            config["apim"]["skuName"] = sku
+            lab.validate_config(config, "all")
+        config["network"]["apimSubnetPrefix"] = "10.42.4.0/28"
+        with self.assertRaisesRegex(lab.LabError, "/27"):
+            lab.validate_config(config, "network")
+        config["apim"]["skuName"] = "Premium"
+        for component in ("network", "afd", "apim"):
+            with self.assertRaisesRegex(lab.LabError, "skuName"):
+                lab.validate_config(config, component)
+
+    def test_failed_apim_lockdown_stops_full_deployment_before_runtime(self):
+        config = configuration()
+        config["apim"]["skuName"] = "PremiumV2"
+        def deploy(*args, **kwargs):
+            if args[2] == "apim":
+                raise lab.LabError("Private Link is not approved")
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=config), patch.object(lab, "runtime_preflight"), patch.object(lab, "check_account"), patch.object(lab, "check_providers"), patch.object(lab, "check_group"), patch.object(lab, "deploy_component", side_effect=deploy), patch.object(lab, "runtime_actions") as runtime:
+            self.assertEqual(lab.main(["deploy"]), 1)
+            runtime.assert_not_called()
+
     def test_full_and_component_deployments_do_not_require_api_auth(self):
         for component in ("all", "sql", "apim"):
             with self.subTest(component=component):

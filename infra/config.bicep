@@ -46,7 +46,7 @@ type WorkshopConfig = {
     principalType: 'User' | 'Group' | 'Application'
   }
   apim: {
-    skuName: 'Developer'
+    skuName: 'Developer' | 'PremiumV2'
     publisherName: string
     publisherEmail: string
     backendTransport: 'http'

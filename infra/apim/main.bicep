@@ -2,7 +2,11 @@ targetScope = 'resourceGroup'
 
 param name string
 param location string
-@description('Dedicated APIM subnet with the AzureFrontDoor.Backend-only gateway NSG already attached. Header checks alone do not restrict direct access.')
+@allowed(['Developer', 'PremiumV2'])
+param skuName string = 'Developer'
+@description('Premium v2 bootstrap only: the launcher disables public network access after Private Link approval.')
+param disablePublicNetworkAccess bool = true
+@description('Dedicated APIM subnet: external/AFD-restricted for Developer, delegated/internal for Premium v2.')
 param subnetResourceId string
 param publisherEmail string
 param publisherName string
@@ -37,7 +41,7 @@ resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
     component: 'apim'
   }, tags)
   sku: {
-    name: 'Developer'
+    name: skuName
     capacity: 1
   }
   identity: {
@@ -46,20 +50,23 @@ resource apim 'Microsoft.ApiManagement/service@2024-05-01' = {
   properties: {
     publisherEmail: publisherEmail
     publisherName: publisherName
-    virtualNetworkType: 'External'
+    virtualNetworkType: skuName == 'PremiumV2' ? 'Internal' : 'External'
     virtualNetworkConfiguration: {
       subnetResourceId: subnetResourceId
     }
-    publicNetworkAccess: 'Enabled'
-    customProperties: {
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls10': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls11': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Ssl30': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls10': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls11': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Ssl30': 'false'
-      'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Ciphers.TripleDes168': 'false'
-    }
+    publicNetworkAccess: skuName == 'PremiumV2' && disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
+    // TLS/cipher overrides are classic-tier settings; Premium v2 manages them.
+    ...(skuName == 'Developer' ? {
+      customProperties: {
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls10': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Tls11': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Protocols.Ssl30': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls10': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Tls11': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Backend.Protocols.Ssl30': 'false'
+        'Microsoft.WindowsAzure.ApiManagement.Gateway.Security.Ciphers.TripleDes168': 'false'
+      }
+    } : {})
   }
 }
 

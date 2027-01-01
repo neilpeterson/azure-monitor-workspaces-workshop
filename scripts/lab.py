@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -188,12 +189,17 @@ def validate_config(config, component="all"):
                 raise LabError("AKS admin group IDs must be UUIDs") from exc
     if "apim" in selected and config["apim"].get("backendTransport") != "http":
         raise LabError("This lab implements private HTTP; HTTPS remains an explicit follow-up")
+    if selected & {"network", "afd", "apim"}:
+        if config.get("apim", {}).get("skuName", "Developer") not in ("Developer", "PremiumV2"):
+            raise LabError("apim.skuName must be Developer or PremiumV2")
     if "network" in selected:
         try:
             network = config["network"]
             vnet = ipaddress.ip_network(network["vnetAddressPrefix"])
             subnets = [ipaddress.ip_network(network[key]) for key in
                        ("aksSubnetPrefix", "apimSubnetPrefix", "privateEndpointSubnetPrefix", "buildSubnetPrefix")]
+            if config.get("apim", {}).get("skuName") == "PremiumV2" and subnets[1].prefixlen > 27:
+                raise ValueError("PremiumV2 requires an APIM subnet of /27 or larger")
             for index, subnet in enumerate(subnets):
                 if not subnet.subnet_of(vnet) or any(subnet.overlaps(other) for other in subnets[index + 1:]):
                     raise ValueError("subnets must be disjoint and inside the VNet")
@@ -296,6 +302,104 @@ def parameter_binding(params, component):
     return target
 
 
+def apim_public_access_disabled(config, deps):
+    for component in ("network", "afd"):
+        if deps[component].get("apimSkuName", "Developer") != "PremiumV2":
+            raise LabError(f"Deploy {component} with PremiumV2 parameters before APIM")
+    expected_id = deps["afd"]["apimResourceId"].casefold()
+    services = az_json("apim", "list", *scope(config))
+    service = next((item for item in services if item["id"].casefold() == expected_id), None)
+    if service is None:
+        return False
+    if service["sku"]["name"] != "PremiumV2" or service.get("virtualNetworkType") != "Internal":
+        raise LabError("PremiumV2 internal injection requires a fresh APIM instance; no in-place conversion is supported")
+    return service.get("publicNetworkAccess") == "Disabled"
+
+
+def complete_private_link(config, apim, afd, *, attempts=120, interval=10):
+    """Approve only this origin's uniquely marked request, then close public access."""
+    group_prefix = (
+        f"/subscriptions/{config['deployment']['subscriptionId']}/resourceGroups/"
+        f"{config['deployment']['resourceGroupName']}/providers/"
+    ).casefold()
+    apim_id = apim["resourceId"]
+    profile_id = afd["profileResourceId"]
+    if (apim_id.casefold() != afd["apimResourceId"].casefold()
+            or not apim_id.casefold().startswith(group_prefix + "microsoft.apimanagement/service/")
+            or not profile_id.casefold().startswith(group_prefix + "microsoft.cdn/profiles/")):
+        raise LabError("Private Link resources must belong to this lab's APIM and Front Door")
+    message = f"workshop-afd:{afd['frontDoorId']}"
+    if apim["privateLinkRequestMessage"] != message:
+        raise LabError("Private Link request marker does not match the lab's Front Door")
+    service_url = f"https://management.azure.com{apim_id}?api-version=2024-05-01"
+    origin_url = (
+        f"https://management.azure.com{profile_id}/originGroups/apim/origins/apim"
+        "?api-version=2024-09-01"
+    )
+    connections_url = (
+        f"https://management.azure.com{apim_id}/privateEndpointConnections?api-version=2024-05-01"
+    )
+    print("apim: waiting for Front Door Private Link approval")
+    submitted = set()
+    for attempt in range(attempts):
+        origin = az_json("rest", "--method", "get", "--url", origin_url)
+        link = origin.get("properties", {}).get("sharedPrivateLinkResource", {})
+        if (link.get("privateLink", {}).get("id", "").casefold() != apim_id.casefold()
+                or link.get("groupId") != "Gateway" or link.get("requestMessage") != message):
+            raise LabError("Front Door origin does not match the expected private APIM connection")
+        if link.get("status") == "Approved":
+            break
+        if link.get("status") in ("Rejected", "Disconnected", "Timeout"):
+            raise LabError("Front Door Private Link was rejected/disconnected; inspect it before retrying")
+        connections = az_json("rest", "--method", "get", "--url", connections_url)
+        candidates = [
+            item for item in connections.get("value", [])
+            if item.get("properties", {}).get("privateLinkServiceConnectionState", {}).get("description") == message
+        ]
+        if len(candidates) > 1 or connections.get("nextLink"):
+            raise LabError("Ambiguous private endpoint requests; refusing automatic approval")
+        if candidates:
+            connection = candidates[0]
+            connection_id = connection["id"]
+            prefix = f"{apim_id}/privateEndpointConnections/".casefold()
+            if (not connection_id.casefold().startswith(prefix)
+                    or "/" in connection_id[len(prefix):] or not connection_id[len(prefix):]):
+                raise LabError("Private endpoint connection is outside the expected APIM resource")
+            state = connection["properties"]["privateLinkServiceConnectionState"]["status"]
+            if state == "Pending":
+                if connection_id not in submitted:
+                    az("rest", "--method", "put", "--url",
+                       f"https://management.azure.com{connection_id}?api-version=2024-05-01",
+                       "--body", json.dumps({"properties": {"privateLinkServiceConnectionState": {
+                           "status": "Approved", "description": message,
+                       }}}))
+                    submitted.add(connection_id)
+            elif state != "Approved":
+                raise LabError("APIM private endpoint is not pending/approved; inspect it before retrying")
+        if attempt + 1 < attempts:
+            time.sleep(interval)
+    else:
+        raise LabError("Timed out waiting for the lab's Front Door Private Link; retry make deploy apim after inspection")
+
+    service = az_json("rest", "--method", "get", "--url", service_url)
+    if service.get("sku", {}).get("name") != "PremiumV2" or service["properties"].get("virtualNetworkType") != "Internal":
+        raise LabError("Refusing public-access changes on an APIM instance without PremiumV2 internal injection")
+    if service["properties"].get("publicNetworkAccess") != "Disabled":
+        az("rest", "--method", "patch", "--url", service_url,
+           "--body", json.dumps({"properties": {"publicNetworkAccess": "Disabled"}}))
+    for attempt in range(attempts):
+        service = az_json("rest", "--method", "get", "--url", service_url)
+        properties = service["properties"]
+        if properties.get("provisioningState") == "Failed":
+            raise LabError("APIM failed while disabling public access")
+        if properties.get("publicNetworkAccess") == "Disabled" and properties.get("provisioningState") == "Succeeded":
+            print("apim: Front Door Private Link approved; public network access disabled")
+            return
+        if attempt + 1 < attempts:
+            time.sleep(interval)
+    raise LabError("Timed out verifying APIM public network access is disabled")
+
+
 def deploy_component(config, params, component, *, what_if=False):
     validate_config(config, "all" if component == "main" else component)
     deps = {} if component == "main" else dependencies(config, component)
@@ -311,6 +415,8 @@ def deploy_component(config, params, component, *, what_if=False):
         assignments["dependencies"] = {"value": deps}
         if component == "health-model":
             assignments["enableHealthModel"] = {"value": True}
+        if component == "apim" and config["apim"].get("skuName") == "PremiumV2":
+            assignments["disablePublicNetworkAccess"] = {"value": apim_public_access_disabled(config, deps)}
         write_private(template_path, compiled["templateJson"])
         write_private(parameter_path, json.dumps(parameters))
         result = az(
@@ -320,6 +426,8 @@ def deploy_component(config, params, component, *, what_if=False):
     if what_if:
         print(result)
     else:
+        if component == "apim" and config["apim"].get("skuName") == "PremiumV2":
+            complete_private_link(config, outputs(config, "apim"), deps["afd"])
         if component == "acr":
             registry = outputs(config, "acr")
             az("acr", "agentpool", "update", "--registry", registry["registryName"],

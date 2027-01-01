@@ -3,8 +3,9 @@
 ## Status and review boundary
 
 **Implementation is integrated on `staging` for user testing, not merged to
-`main`. Both API tiers are running, and public end-to-end stock reads and
-compensated adjustments through Front Door and APIM are validated.**
+`main`. The previous Developer-mode lab passed public end-to-end reads and
+compensated adjustments. Premium v2 / Private Link is now selected for a fresh
+local-lab deployment; live validation of that topology is still pending.**
 
 This plan is based on the original specification (since removed), `AGENTS.md`, the README, application
 code, Dockerfiles, and SQL deployment files. "Health Modules" in the specification
@@ -131,7 +132,7 @@ recommendations are not approval to change the architecture.
 
 | ID | Status / topic | Decision or proposed direction |
 | --- | --- | --- |
-| D1 | ACCEPTED: APIM SKU/topology | Use APIM Developer in external VNet mode. AFD reaches its public gateway over HTTPS, without Private Link. Combine an APIM-subnet NSG allowing gateway traffic only from `AzureFrontDoor.Backend` with a global policy validating the exact `X-Azure-FDID` value. Preserve required platform traffic. |
+| D1 | UPDATED/ACCEPTED: APIM SKU/topology | Parameterize `config.apim.skuName`: retain Developer/external VNet with AFD service-tag NSG and FDID policy; use PremiumV2/internal VNet injection with AFD Premium Private Link for the new local lab. Automatically approve only the lab's connection and disable public APIM network access. Retain FDID in both modes. Fresh deployment, not an in-place conversion. |
 | D2 | ACCEPTED: resource scope | Create a new isolated environment. Do not modify or delete the existing resources referenced in `AGENTS.md`. |
 | D3 | ACCEPTED: environment values | Keep shared placeholders in `infra/parameters/base.bicepparam`; put lab overrides in ignored `infra/parameters/local.bicepparam`. Subscription, tenant, region, resource group, prefix, owner, and identity values remain placeholders until supplied. |
 | D4 | ACCEPTED: compliance scope | Read the full applicable SFI/S360 control catalog through authorized Agency/EngHub tools and review Bicep against it. No live S360 posture queries, continuous checking, or compliance-scanner integration. Record source-level coverage, gaps, and exceptions; do not claim runtime certification. |
@@ -144,7 +145,7 @@ recommendations are not approval to change the architecture.
 
 | ID | Review item | Recommendation / consequence |
 | --- | --- | --- |
-| D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. D1's AFD-facing APIM gateway is the explicit public application origin. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
+| D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. Only the Developer option retains a public APIM origin; Premium v2 uses Private Link. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
 | D10 | ACCEPTED FOR NOW: private HTTP Gateway API ingress | Use AKS application-routing Gateway API (`approuting-istio`) with an internal load balancer, an HTTP port 80 listener, and an `HTTPRoute` to Inventory. APIM -> gateway -> application traffic is unencrypted; record the lab exception in the control review. Client -> AFD -> APIM remains HTTPS. Investigate HTTPS separately in the TODO / follow-up section. |
 | D11 | SUPERSEDED FOR NOW by D15: personal tokens | Original design used interactive delegated Entra OAuth tokens validated by APIM. Caller authentication is now deferred; revisit the approach in the authentication follow-up. Never store tokens in parameters, source, outputs, or logs. |
 | D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by deployment wrappers. Share the same environment file for full and component deployments; wrappers map only relevant fields to focused resource modules. |
@@ -171,12 +172,13 @@ backends, OR use native inbound Private Link, but not both simultaneously.
 Front Door Private Link requires **Front Door Premium**. An inbound private
 endpoint provides neither outbound backend routing nor application encryption.
 
-D1 is resolved by removing Private Link from AFD -> APIM and using Developer
-external VNet injection for private backend access:
+D1 now retains that Developer option while selecting Premium v2 for the fresh
+local lab. Current documentation explicitly supports Front Door Premium Private
+Link with Premium v2 VNet injection:
 
 ```text
-Client --HTTPS--> AFD --HTTPS/public origin--> APIM Developer
-                    NSG service tag + FDID policy      |
+Client --HTTPS--> AFD --HTTPS/Private Link--> APIM Premium v2
+                         FDID policy                  |
                                               private VNet routing
                                                      |
                                        HTTP/internal Gateway API listener
@@ -184,7 +186,7 @@ Client --HTTPS--> AFD --HTTPS/public origin--> APIM Developer
                                            Inventory -> Catalog
 ```
 
-The APIM gateway remains publicly addressed but restricted to AFD. Header matching
+In the optional Developer mode, the APIM gateway remains publicly addressed but restricted to AFD. Header matching
 alone is spoofable, while the service tag alone permits other customers' Front
 Door profiles; both controls are required. Restrict gateway port 443 from
 `AzureFrontDoor.Backend`, deny other gateway sources (including unintended VNet
@@ -192,9 +194,12 @@ paths), and preserve APIM management, load-balancer probes, and required outboun
 dependencies with separate scoped rules. Global policy inheritance must not allow
 an API/operation policy to bypass the FDID check.
 
-Private Link no longer dictates the Front Door SKU; select Standard/Premium based
-on the approved WAF capabilities and cost. Do not introduce APIM private endpoint
-approval or disable the public gateway required by this topology.
+Premium v2 requires a fresh internally injected instance in a dedicated delegated
+subnet and Front Door Premium. The launcher creates the profile before APIM,
+creates the private origin after APIM, approves only its uniquely marked request,
+then disables/verifies public network access before workload stages. Existing
+disabled access is preserved on reruns. Developer keeps its required public
+gateway. The new Premium v2 path is not yet live-validated.
 
 For D10, the managed Gateway API implementation supports HTTP without a TLS
 certificate. Explicit internal-load-balancer configuration is required: its
@@ -436,6 +441,10 @@ partial-failure behavior.
 
 - [x] Implement APIM Developer in external VNet mode with its identity and
   connectivity to the AKS private gateway.
+- [x] Add parameter-selected Premium v2 internal injection, delegated subnet,
+  private Front Door origin, guarded approval, and public-access lockdown.
+- [ ] Validate a fresh Premium v2 lab end to end, including public-origin denial,
+  Private Link approval, rerun safety, and telemetry.
 - [x] Define Inventory's versioned OpenAPI import and configure the private
   backend, transport per D10, timeouts, and request correlation. Do not assume
   the current FastAPI service validates backend tokens.
@@ -449,7 +458,8 @@ partial-failure behavior.
 - [x] Add a shared anonymous per-API rate limit and diagnostic settings;
   protect or omit development docs and management-only routes.
 - [x] Implement Front Door HTTPS routing and WAF with an APIM public origin,
-  correct host headers, and certificate validation; no AFD -> APIM Private Link.
+  correct host headers, and certificate validation for Developer mode; Premium v2
+  uses the private HTTPS origin.
 - [x] Add a global APIM policy rejecting missing/mismatched `X-Azure-FDID`.
   Obtain the expected profile ID from the AFD resource output, not the request.
   Ensure all API/operation policies inherit it and pair it with the NSG restriction.

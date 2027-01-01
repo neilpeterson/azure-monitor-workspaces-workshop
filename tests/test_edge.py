@@ -74,9 +74,10 @@ class CompiledEdgeContracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.templates = {}
-        for component in ("afd", "apim", "sre-agent"):
+        for component in ("afd", "apim", "sre-agent", "private-origin", "network"):
+            path = "afd/private-origin.bicep" if component == "private-origin" else f"{component}/main.bicep"
             build = subprocess.run(
-                ["az", "bicep", "build", "--file", str(ROOT / f"infra/{component}/main.bicep"), "--stdout"],
+                ["az", "bicep", "build", "--file", str(ROOT / "infra" / path), "--stdout"],
                 check=True,
                 text=True,
                 capture_output=True,
@@ -92,6 +93,7 @@ class CompiledEdgeContracts(unittest.TestCase):
 
     def test_afd_origin_is_independent_https_and_uncached(self):
         origin = self.resources("afd", "Microsoft.Cdn/profiles/originGroups/origins")[0]
+        self.assertEqual(origin["condition"], "[not(parameters('usePrivateLink'))]")
         self.assertEqual(origin["properties"]["hostName"], "[parameters('apimHostname')]")
         self.assertTrue(origin["properties"]["enforceCertificateNameCheck"])
         self.assertNotIn("sharedPrivateLinkResource", origin["properties"])
@@ -101,6 +103,36 @@ class CompiledEdgeContracts(unittest.TestCase):
         self.assertNotIn("cacheConfiguration", route)
         self.assertEqual(set(route["patternsToMatch"]), {"/stock", "/stock/*", "/edge-health"})
         self.assertTrue(self.resources("afd", "Microsoft.Cdn/profiles/securityPolicies"))
+
+    def test_premium_origin_has_only_private_https_routing(self):
+        origin = self.resources("private-origin", "Microsoft.Cdn/profiles/originGroups/origins")[0]
+        properties = origin["properties"]
+        self.assertTrue(properties["enforceCertificateNameCheck"])
+        self.assertEqual(properties["hostName"], properties["originHostHeader"])
+        self.assertEqual(properties["sharedPrivateLinkResource"], {
+            "privateLink": {"id": "[parameters('apimResourceId')]"},
+            "groupId": "Gateway",
+            "privateLinkLocation": "[parameters('privateLinkLocation')]",
+            "requestMessage": "[parameters('requestMessage')]",
+        })
+        route = self.resources("private-origin", "Microsoft.Cdn/profiles/afdEndpoints/routes")[0]["properties"]
+        self.assertEqual(route["supportedProtocols"], ["Https"])
+        self.assertEqual(route["forwardingProtocol"], "HttpsOnly")
+        self.assertNotIn("cacheConfiguration", route)
+        self.assertEqual(set(route["patternsToMatch"]), {"/stock", "/stock/*", "/edge-health"})
+
+    def test_premium_subnet_delegation_and_classic_security_are_conditional(self):
+        vnet = self.resources("network", "Microsoft.Network/virtualNetworks")[0]
+        subnet = next(s["properties"] for s in vnet["properties"]["subnets"] if s["name"] == "apim")
+        self.assertIn("variables('privateApim')", subnet["delegations"])
+        self.assertIn("Microsoft.ApiManagement/service", subnet["delegations"])
+        self.assertFalse(subnet["defaultOutboundAccess"])
+        self.assertIn("natGateway", subnet)
+        properties = self.resources("apim", "Microsoft.ApiManagement/service")[0]["properties"]
+        self.assertIn("if(equals(parameters('skuName'), 'PremiumV2'), 'Internal', 'External')", properties)
+        self.assertIn("parameters('disablePublicNetworkAccess')", properties)
+        self.assertIn("if(equals(parameters('skuName'), 'Developer'), createObject('customProperties'", properties)
+        self.assertNotIn("Internet", str(self.templates["network"]["variables"]["premiumApimOutboundRules"]))
 
     def test_apim_exposes_only_one_probe_operation_and_redacts_telemetry(self):
         for api in self.resources("apim", "Microsoft.ApiManagement/service/apis"):

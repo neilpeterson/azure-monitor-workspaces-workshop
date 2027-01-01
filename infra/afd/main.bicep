@@ -5,6 +5,8 @@ param endpointName string
 param wafPolicyName string
 @description('Derive from the APIM resource name: <name>.azure-api.net. Do not reference APIM outputs, which would introduce a dependency cycle.')
 param apimHostname string
+@description('Premium v2 origin/route are deployed after APIM exists, to avoid a profile-ID dependency cycle.')
+param usePrivateLink bool = false
 param workspaceResourceId string
 param environment string
 @description('Caller ownership tags, merged over component defaults.')
@@ -57,7 +59,7 @@ resource originGroup 'Microsoft.Cdn/profiles/originGroups@2024-09-01' = {
   }
 }
 
-resource origin 'Microsoft.Cdn/profiles/originGroups/origins@2024-09-01' = {
+resource origin 'Microsoft.Cdn/profiles/originGroups/origins@2024-09-01' = if (!usePrivateLink) {
   parent: originGroup
   name: 'apim'
   properties: {
@@ -71,7 +73,7 @@ resource origin 'Microsoft.Cdn/profiles/originGroups/origins@2024-09-01' = {
   }
 }
 
-resource route 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-09-01' = {
+resource route 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-09-01' = if (!usePrivateLink) {
   parent: endpoint
   name: 'inventory'
   properties: {

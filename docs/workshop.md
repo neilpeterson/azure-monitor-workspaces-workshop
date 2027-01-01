@@ -18,7 +18,7 @@ bootstrap. The deployment identity needs resource deployment,
 managed identity, and scoped role-assignment permissions. SQL bootstrap requires
 the configured Entra SQL administrator, not merely Azure resource Contributor.
 
-Check regional AKS versions/VM quota, APIM Developer availability, AFD/WAF costs,
+Check regional AKS versions/VM quota, selected APIM SKU availability, AFD/WAF costs,
 ACR Premium/Tasks agent-pool availability and quota, SQL, and SRE Agent availability
 before starting. The managed build pool is a preview feature supported in Central US.
 APIM can take a long
@@ -85,6 +85,37 @@ references, initializes SQL with the administrator identity, applies workloads,
 and checks the request path. It excludes the deferred health model and HTTPS
 follow-up. Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.
+
+Set `config.apim.skuName` to `Developer` or `PremiumV2` in local parameters.
+Developer keeps the public HTTPS origin restricted by the Front Door NSG rule.
+Premium v2 uses a dedicated APIM-delegated subnet (minimum /27, default /24) and
+internal VNet injection. The launcher first creates the Front Door profile,
+then APIM, then the private HTTPS origin/route. It approves only a unique APIM
+connection request bearing this lab's Front Door marker, waits for Front Door
+to report approval, and disables/verifies APIM public network access before
+starting image/bootstrap/workload stages. The deployment identity needs
+`Microsoft.ApiManagement/service/privateEndpointConnections/write` and APIM
+service update permissions. Unrelated, ambiguous, or rejected requests are not
+automatically approved. Failures stop deployment; rerun after inspecting the cause.
+
+Initial Premium v2 bootstrap keeps **internal** VNet injection throughout;
+its public-network-access flag is disabled after Private Link approval because
+Azure requires the connection first. Reruns preserve an already-disabled flag.
+Front Door owns the managed private endpoint; do not add a separate private
+endpoint or private DNS zone in the lab VNet for this path.
+
+Changing between these topologies requires a fresh lab; it is not an in-place
+SKU/subnet migration. Premium v2 APIM names have a `-v2` suffix so a deleted
+Developer instance's soft-delete reservation does not block the first v2 build.
+Recreating the same APIM name can still require purging the deleted lab instance
+or waiting for its 48-hour retention period. The launcher never purges it for you.
+Premium v2 is listed in Central US, East US, and East US 2; check current capacity.
+The shared example retains Developer to avoid silently selecting the higher cost.
+
+The composed ARM what-if previews final resource configuration; it does not run
+Private Link approval or public-access lockdown. Use `make deploy` for end-to-end
+orchestration, not a direct deployment of the composed Bicep template.
+
 Images build and push in Azure using `az acr build --agent-pool build`. Only
 committed `services/` sources are uploaded, not local ignored files or lab
 parameters. The pool uses a dedicated VNet subnet/private registry endpoint,

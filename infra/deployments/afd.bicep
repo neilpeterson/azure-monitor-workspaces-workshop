@@ -4,6 +4,7 @@ param dependencies object = {}
 
 var prefix = config.deployment.namePrefix
 var endpointName = 'afd-${prefix}-${uniqueString(resourceGroup().id)}'
+var apimName = 'apim-${prefix}-${uniqueString(resourceGroup().id)}${config.apim.skuName == 'PremiumV2' ? '-v2' : ''}'
 module afd '../afd/main.bicep' = {
   name: 'afd-resources'
   params: {
@@ -11,7 +12,8 @@ module afd '../afd/main.bicep' = {
     profileName: 'afd-${prefix}'
     endpointName: endpointName
     wafPolicyName: 'waf${replace(prefix, '-', '')}'
-    apimHostname: 'apim-${prefix}-${uniqueString(resourceGroup().id)}.azure-api.net'
+    apimHostname: '${apimName}.azure-api.net'
+    usePrivateLink: config.apim.skuName == 'PremiumV2'
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     tags: union(config.tags, {
       workshop: 'aks-health-model-lab'
@@ -21,6 +23,9 @@ module afd '../afd/main.bicep' = {
 }
 
 output result object = {
+  apimSkuName: config.apim.skuName
+  apimResourceId: resourceId('Microsoft.ApiManagement/service', apimName)
+  endpointName: endpointName
   profileName: 'afd-${prefix}'
   profileResourceId: afd.outputs.profileResourceId
   frontDoorId: afd.outputs.frontDoorId

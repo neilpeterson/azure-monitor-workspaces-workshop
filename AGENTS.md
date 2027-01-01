@@ -13,8 +13,11 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
 - Inventory reads use its own Azure SQL database. Stock adjustments also call
   Catalog, which uses a separate Azure SQL database. Preserve partial failures.
 - The approved architecture and outstanding validation are tracked in `TASKS.md`.
-- Use APIM Developer with external VNet injection. AFD reaches APIM over HTTPS;
-  enforce both the `AzureFrontDoor.Backend` NSG restriction and global FDID policy.
+- Select APIM topology with `config.apim.skuName`: `Developer` preserves external
+  VNet injection and the `AzureFrontDoor.Backend` NSG restriction; `PremiumV2`
+  uses internal VNet injection and AFD Premium Private Link. Retain the global
+  FDID policy in both modes. The launcher approves only the lab's marked private
+  endpoint request and disables public APIM access before runtime deployment.
 - The internal AKS application-routing Gateway API uses HTTP for this lab.
   HTTPS is explicitly deferred. SQL connections remain encrypted.
 - Deploy only a new isolated environment, never existing shared resources.

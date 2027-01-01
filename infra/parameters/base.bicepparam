@@ -54,6 +54,7 @@ param config = {
     principalType: 'User'
   }
   apim: {
+    // Developer: public AFD origin + external VNet. PremiumV2: Private Link + internal VNet.
     skuName: 'Developer'
     publisherName: '<APIM_PUBLISHER_NAME>'
     publisherEmail: '<APIM_PUBLISHER_EMAIL>'
