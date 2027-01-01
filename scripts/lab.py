@@ -370,7 +370,7 @@ def complete_private_link(config, apim, afd, *, attempts=120, interval=10):
                 if connection_id not in submitted:
                     az("rest", "--method", "put", "--url",
                        f"https://management.azure.com{connection_id}?api-version=2024-05-01",
-                       "--body", json.dumps({"properties": {"privateLinkServiceConnectionState": {
+                       "--body", json.dumps({"id": connection_id, "properties": {"privateLinkServiceConnectionState": {
                            "status": "Approved", "description": message,
                        }}}))
                     submitted.add(connection_id)

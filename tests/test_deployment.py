@@ -75,6 +75,7 @@ class DeploymentTests(unittest.TestCase):
         approval, lockdown = [call.args for call in azure.call_args_list]
         self.assertEqual(approval[:3], ("rest", "--method", "put"))
         self.assertIn(connection["id"], approval[approval.index("--url") + 1])
+        self.assertEqual(json.loads(approval[-1])["id"], connection["id"])
         self.assertEqual(json.loads(approval[-1])["properties"]["privateLinkServiceConnectionState"]["status"], "Approved")
         self.assertEqual(lockdown[:3], ("rest", "--method", "patch"))
         self.assertEqual(json.loads(lockdown[-1]), {"properties": {"publicNetworkAccess": "Disabled"}})
