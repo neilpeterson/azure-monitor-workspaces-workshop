@@ -35,7 +35,7 @@ class HealthGraphTests(unittest.TestCase):
 
     def test_graph_matches_agreed_layout(self):
         self.assertEqual(self.children, {
-            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-adjustment"},
+            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-read", "stock-adjustment"},
             "stock-adjustment": {"catalog-api"},
             "catalog-api": {"catalog-sql"},
         })
@@ -67,6 +67,7 @@ class HealthGraphTests(unittest.TestCase):
             ({"aks": unhealthy}, unhealthy),
             ({"inventory-sql": unhealthy}, unhealthy),
             ({"front-door": unhealthy}, unhealthy),
+            ({"stock-read": unhealthy}, unhealthy),
         )
         for failed, expected in cases:
             with self.subTest(failed=failed):
@@ -152,18 +153,18 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertFalse(props["Request"]["FollowRedirects"])
         self.assertEqual(props["ValidationRules"]["ExpectedHttpStatusCode"], 200)
         self.assertTrue(props["ValidationRules"]["SSLCheck"])
-        front_door = json.dumps(inner["variables"]["logSignals"]["front-door"])
-        self.assertIn("syntheticReadEnabled", front_door)
-        self.assertIn("synthetic-read-coverage", front_door)
-        self.assertIn("Observed == 0, real(null)", front_door)
+        reads = json.dumps(inner["variables"]["logSignals"]["stock-read"])
+        self.assertIn("syntheticReadEnabled", reads)
+        self.assertIn("synthetic-read-coverage", reads)
+        self.assertIn("Observed == 0, real(null)", reads)
 
-    def test_only_adjust_stock_measures_adjustments(self):
+    def test_each_operation_measures_only_its_own_requests(self):
         """Failed adjustments on any other entity would bypass the Limited impact."""
         inner = self.template["resources"]["model"]["properties"]["template"]
         signals = inner["variables"]["logSignals"]
-        using = {name for name, value in signals.items() if "'adjustment'" in json.dumps(value)}
-        self.assertEqual(using, {"stock-adjustment"})
-        self.assertIn("'read'", json.dumps(signals["aks"]))
+        for operation, entity in (("'adjustment'", "stock-adjustment"), ("'read'", "stock-read")):
+            using = {name for name, value in signals.items() if operation in json.dumps(value)}
+            self.assertEqual(using, {entity})
 
 
 if __name__ == "__main__":

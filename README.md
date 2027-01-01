@@ -71,20 +71,21 @@ flowchart TB
     Root --> APIM["API Management"]
     Root --> AKS["AKS"]
     Root --> InvDB["Inventory DB"]
+    Root --> Read["Read stock"]
     Root -.->|"Limited impact"| Adjust["Adjust stock"]
     Adjust --> CatAPI["Catalog API"]
     CatAPI --> CatDB["Catalog DB"]
 ```
 
 **How to read it:** Arrows point down to what an entity depends on; health rolls
-up in the opposite direction. Reading stock is the workload's main job and needs
-everything directly under the workload. Only adjusting stock needs Catalog.
+up in the opposite direction. Read stock and Adjust stock show what users can do;
+the other entities show why. Only adjusting stock needs Catalog.
 
-**What drives the health states:** Front Door uses origin health and a public
-`GET /stock/SKU-1001` test; API Management uses gateway capacity; AKS uses the
-Inventory API's pod count, read errors and latency; the databases use availability,
-DTU use and client failures. Adjust stock measures adjustment errors and latency,
-and Catalog API its requests, readiness and pods. Missing evidence can produce an
+**What drives the health states:** Read stock uses a public `GET /stock/SKU-1001`
+test plus read errors and latency. Front Door uses origin health; API Management
+uses gateway capacity; AKS uses the Inventory API's pod count; the databases use
+availability, DTU use and client failures. Adjust stock measures adjustment errors
+and latency, and Catalog API its requests, readiness and pods. Missing evidence can produce an
 **Unknown** state; it is not treated as proof of health.
 
 **Example:** A Catalog failure makes Catalog API and Adjust stock **Unhealthy**.

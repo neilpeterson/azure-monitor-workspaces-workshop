@@ -164,7 +164,7 @@ Public ARM resource types support the complete model:
 
 There is no invented standalone `signals` or `rollups` resource. The root entity
 has the model's name, as in Microsoft's Bicep quickstart. The module configures
-the auto-created root and creates seven additional entities, seven
+the auto-created root and creates eight additional entities, eight
 relationships, and a system-assigned identity. No discovery, notifications,
 action groups, automation, or health alerts are enabled.
 
@@ -186,20 +186,24 @@ Inventory workload (WorstOf)
 ├── API Management
 ├── AKS
 ├── Inventory DB
+├── Read stock
 └── Adjust stock        (Limited impact)
     └── Catalog API
         └── Catalog DB
 ```
 
-Everything directly under the workload is needed to read stock, the workload's
-main job, so losing any of it makes the workload Unhealthy. Adjust stock has
-Limited impact: it reaches the root one level less severe. Unhealthy adjustments
-make the workload Degraded, and merely Degraded adjustments do not change it, so
-inspect Adjust stock directly as well. Every other impact is Standard.
+Read stock and Adjust stock show what users can do; the other entities show why.
+Reading stock is the workload's main job, so a failure of reads, or of anything
+directly under the workload, makes it Unhealthy. Adjust stock has Limited impact:
+it reaches the root one level less severe. Unhealthy adjustments make the workload
+Degraded, and merely Degraded adjustments do not change it, so inspect Adjust stock
+directly as well. Every other impact is Standard.
 
-There is no separate read entity. Front Door carries the public read test because
-that test travels through it, and AKS carries the Inventory API's pod count, read
-errors and read latency. Do not add an overall 5XX signal to Front Door or APIM:
+Neither operation is linked to the shared resources, which keeps the graph simple.
+The public read test measures the whole read path. No such test exists for
+adjustments, so an outage that blocks all requests shows on Adjust stock only as
+missing samples (Degraded); the failed resource itself still marks the workload.
+Do not add an overall 5XX signal to Front Door or APIM:
 it would count failed adjustments and bypass the Limited impact.
 
 Redeploying does not delete entities or relationships removed from `model.json`.
@@ -221,11 +225,11 @@ insufficient request evidence).
 
 | Entity/signal | Degraded | Unhealthy | Evidence |
 | --- | --- | --- | --- |
-| Front Door: public read test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
-| Front Door: public read test coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
+| Read stock: public read test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
+| Read stock: public read test coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
 | AKS: running Inventory API pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
-| AKS: read errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
-| AKS: read p95 | >=1000 ms | >=3000 ms | Same requests |
+| Read stock: errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
+| Read stock: p95 | >=1000 ms | >=3000 ms | Same requests |
 | Adjust stock: errors and p95 | same as reads | same as reads | Inventory AppRequests for POST `/stock/*/adjustments`, excluding business 4xx |
 | Adjust stock: sample coverage | fewer than 5 observed requests | never from this 0/1 signal | Insufficient traffic is explicitly Degraded, not success |
 | Catalog API: running pods | <2 | <1 | Same pod query for Catalog |
@@ -274,7 +278,7 @@ The Standard availability test makes an HTTPS GET to the Front Door output URL
 at `/stock/SKU-1001` every five minutes from each configured location. It checks
 HTTP 200, certificate validity/remaining lifetime, and `SKU-1001` in the response;
 redirects, retries and dependent-resource downloads are disabled. Its results
-contribute only to Front Door. It does not exercise Catalog or stock writes.
+contribute only to Read stock. It does not exercise Catalog or stock writes.
 Failures before Inventory receives a request are visible in this independent
 signal. WAF/rate limits still apply; no bypass rule or caller credential is added.
 Verify the platform test can publish to the Entra-only Application Insights
@@ -301,8 +305,8 @@ Inventory, the read test and Front Door origin health show it. There is no conti
    The portal query uses **your** identity; the model uses **its own** identity.
 3. Sustain both operation streams. Observe Healthy baseline after a full window.
 4. Fail Catalog: adjustment requests return 503 and reads still succeed. Catalog
-   API and Adjust stock become Unhealthy, the root Degraded, and the rest stay Healthy.
-5. Inject Inventory latency/errors: AKS, Front Door and the root become Unhealthy. Probes intentionally bypass fault injection.
+   API and Adjust stock become Unhealthy, the root Degraded, and Read stock stays Healthy.
+5. Inject Inventory latency/errors: Read stock, Adjust stock and the root become Unhealthy. Probes intentionally bypass fault injection.
 6. Stop Catalog pods or deny Catalog SQL access: observe the Catalog branch
    without contaminating reads. Stop traffic separately to observe coverage,
    not to simulate healthy recovery.
