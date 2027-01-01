@@ -2,6 +2,8 @@ targetScope = 'resourceGroup'
 
 param namePrefix string
 param location string
+@description('Optional FirstPartyUsage IP allocation tag, not an NSG rule or resource metadata tag.')
+param publicIpTag string = ''
 param workspaceResourceId string
 param tags object = {}
 param vnetAddressPrefix string = '10.42.0.0/16'
@@ -148,12 +150,14 @@ resource aksNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
 }
 
 resource buildOutboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = {
-  name: 'pip-${namePrefix}-build'
+  // Allocate a new address when enabling/changing the tag; do not retag an allocated IP.
+  name: empty(publicIpTag) ? 'pip-${namePrefix}-build' : 'pip-${namePrefix}-build-${uniqueString(publicIpTag)}'
   location: location
   tags: tags
   sku: { name: 'Standard' }
   properties: {
     publicIPAllocationMethod: 'Static'
+    ipTags: empty(publicIpTag) ? [] : [{ ipTagType: 'FirstPartyUsage', tag: publicIpTag }]
   }
 }
 

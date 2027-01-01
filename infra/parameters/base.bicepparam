@@ -23,6 +23,9 @@ param config = {
     principalObjectId: '<DEVELOPER_ENTRA_OBJECT_ID>'
   }
   network: {
+    // Optional FirstPartyUsage allocation tag; set the real value only in local overrides.
+    publicIpTag: ''
+    publicIpTagAllowedLocations: ['centralus', 'eastus', 'eastus2']
     vnetAddressPrefix: '10.42.0.0/16'
     aksSubnetPrefix: '10.42.0.0/22'
     apimSubnetPrefix: '10.42.4.0/24'

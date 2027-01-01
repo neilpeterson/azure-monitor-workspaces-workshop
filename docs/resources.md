@@ -18,6 +18,14 @@ from the screenshot's main list. This count excludes some nested settings and
 role assignments described below. Deployment-history entries are not additional
 running services.
 
+Optional IP-tagging configuration is now available in source but is **not part
+of the live verification above**. It allocates a tagged replacement NAT IP plus
+an explicit tagged AKS outbound IP in the lab group, with a control-plane
+Network Contributor assignment scoped to that IP. Tag values stay in ignored
+local parameters; both IPs use `FirstPartyUsage` and the lab's approved region.
+See [migration and egress considerations](../README.md#optional-public-ip-allocation-tags).
+Superseded IPs are not automatically deleted by incremental deployments.
+
 ## Lab resource group
 
 Names are placeholders; paths separated by `/` identify parent/child relationships.

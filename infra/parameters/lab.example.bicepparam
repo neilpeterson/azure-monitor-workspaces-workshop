@@ -21,6 +21,12 @@ param config = {
     publicIpv4Cidr: '<YOUR_PUBLIC_IPV4>/32'
     principalObjectId: '<DEVELOPER_ENTRA_OBJECT_ID>'
   }
+  network: {
+    ...base.config.network
+    // Empty disables tagging. Otherwise use your approved allocation tag and regions.
+    publicIpTag: ''
+    publicIpTagAllowedLocations: ['centralus', 'eastus', 'eastus2']
+  }
   aks: {
     ...base.config.aks
     kubernetesVersion: '<REGION_SUPPORTED_AKS_VERSION>'

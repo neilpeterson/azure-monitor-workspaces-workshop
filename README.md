@@ -33,6 +33,35 @@ costs, and cleanup, and [troubleshooting](docs/troubleshooting.md) for failures.
 Health models, private HTTP-to-HTTPS migration, and API caller authentication
 remain follow-ups; SRE Agent is deployed without workload integrations.
 
+### Optional public IP allocation tags
+
+Set `config.network.publicIpTag` in the ignored local parameter file to an
+approved allocation tag; an empty string (the default) disables tagging, **not
+outbound access**. Set `publicIpTagAllowedLocations` to the regions approved for
+that tag. The provided example lists `centralus`, `eastus`, and `eastus2`.
+The launcher rejects other lab regions when tagging is enabled: the public IP,
+NAT gateway/VNet, and AKS load balancer must be colocated, not independently moved.
+
+Tagging uses Azure public IP `properties.ipTags` with `ipTagType: FirstPartyUsage`,
+not ordinary resource tags or NSG allow rules. It covers the build/APIM NAT IP
+and an explicit AKS outbound IP; Azure-managed service endpoints such as Front
+Door and the AKS control plane are not customer-owned public IP resources.
+Allocation still requires subscription authorization and regional capacity.
+
+For an existing lab, preview `make what-if COMPONENT=network` and
+`make what-if COMPONENT=aks` before deployment. Enabling/changing the tag allocates
+new egress addresses and can interrupt outbound connections. Incremental deployment
+does not delete superseded public IP resources: after validating the new paths,
+review and remove only detached, lab-owned old IPs. Do not assume the old IPs have
+been retagged. Disabling tagging also changes the egress configuration.
+
+Removing the NAT/public IP without replacement breaks private ACR builds'
+downloads and APIM's external platform dependencies. Removing AKS egress also
+affects cluster operations, identity-token acquisition, and telemetry. An approved
+shared NAT/firewall and routing would be needed instead; simply deleting the IP
+is not a supported no-egress deployment mode. The private application gateway
+does not need a public IP, and Front Door/APIM remain public entry points.
+
 ## Target architecture
 
 The public request path was validated in the deployed lab on 2026-12-31.

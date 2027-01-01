@@ -2,6 +2,8 @@ targetScope = 'resourceGroup'
 
 param name string
 param location string
+@description('Optional FirstPartyUsage allocation tag. Uses an explicit outbound IP when set.')
+param publicIpTag string = ''
 param aksSubnetResourceId string
 param acrResourceId string
 @description('Single developer public IPv4 address without CIDR suffix. The launcher must validate it.')
@@ -46,6 +48,27 @@ resource kubeletIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-
   name: 'id-${name}-kubelet'
   location: location
   tags: tags
+}
+
+resource outboundIp 'Microsoft.Network/publicIPAddresses@2025-05-01' = if (!empty(publicIpTag)) {
+  name: 'pip-${name}-outbound-${uniqueString(publicIpTag)}'
+  location: location
+  tags: tags
+  sku: { name: 'Standard' }
+  properties: {
+    publicIPAllocationMethod: 'Static'
+    ipTags: [{ ipTagType: 'FirstPartyUsage', tag: publicIpTag }]
+  }
+}
+
+resource outboundIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(publicIpTag)) {
+  name: guid(outboundIp!.id, controlPlaneIdentity.id, 'NetworkContributor')
+  scope: outboundIp
+  properties: {
+    principalId: controlPlaneIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4d97b98b-1d4f-4787-a291-c67834d212e7')
+  }
 }
 
 module subnetAccess './subnet-access.bicep' = {
@@ -135,7 +158,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       dnsServiceIP: dnsServiceIp
       loadBalancerSku: 'standard'
       outboundType: 'loadBalancer'
-      loadBalancerProfile: { managedOutboundIPs: { count: 1 } }
+      loadBalancerProfile: empty(publicIpTag)
+        ? { managedOutboundIPs: { count: 1 } }
+        : { outboundIPs: { publicIPs: [{ id: outboundIp!.id }] } }
     }
     autoUpgradeProfile: {
       upgradeChannel: 'patch'
@@ -161,7 +186,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       }
     }
   }
-  dependsOn: [subnetAccess, kubeletIdentityAccess, registryPull]
+  dependsOn: [subnetAccess, kubeletIdentityAccess, registryPull, outboundIpAccess]
 }
 
 resource operatorAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {

@@ -7,6 +7,7 @@ module network '../network/main.bicep' = {
   params: {
     namePrefix: config.deployment.namePrefix
     location: config.deployment.location
+    publicIpTag: config.network.?publicIpTag ?? ''
     workspaceResourceId: dependencies.monitoring.workspaceResourceId
     vnetAddressPrefix: config.network.vnetAddressPrefix
     aksSubnetAddressPrefix: config.network.aksSubnetPrefix

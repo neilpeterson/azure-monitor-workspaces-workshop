@@ -18,6 +18,8 @@ type WorkshopConfig = {
     principalObjectId: string
   }
   network: {
+    publicIpTag: string?
+    publicIpTagAllowedLocations: string[]?
     vnetAddressPrefix: string
     aksSubnetPrefix: string
     apimSubnetPrefix: string

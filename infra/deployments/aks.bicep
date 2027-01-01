@@ -7,6 +7,7 @@ module aks '../aks/main.bicep' = {
   params: {
     name: 'aks-${config.deployment.namePrefix}'
     location: config.deployment.location
+    publicIpTag: config.network.?publicIpTag ?? ''
     aksSubnetResourceId: dependencies.network.aksSubnetId
     acrResourceId: dependencies.acr.resourceId
     developerIpAddress: split(config.developerAccess.publicIpv4Cidr, '/')[0]

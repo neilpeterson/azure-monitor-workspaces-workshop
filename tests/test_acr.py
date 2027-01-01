@@ -156,7 +156,7 @@ def templates():
     return {component: json.loads(subprocess.run(
         ["az", "bicep", "build", "--file", str(lab.ROOT / f"infra/{component}/main.bicep"), "--stdout"],
         check=True, text=True, capture_output=True,
-    ).stdout) for component in ("acr", "network")}
+    ).stdout) for component in ("acr", "network", "aks")}
 
 
 def resources(template, resource_type):
@@ -193,3 +193,31 @@ def test_network_rules_have_unique_names_and_supported_dns_allow_target(template
         dns = next(rule for rule in rules if rule["name"] == "Dns")
         # AzurePlatformDNS is valid only on deny rules, not allow rules.
         assert dns["destination"] == "168.63.129.16"
+
+
+def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
+    network, aks = templates["network"], templates["aks"]
+    nat_ip = resources(network, "Microsoft.Network/publicIPAddresses")[0]
+    aks_ip = resources(aks, "Microsoft.Network/publicIPAddresses")[0]
+    nat = resources(network, "Microsoft.Network/natGateways")[0]
+    cluster = resources(aks, "Microsoft.ContainerService/managedClusters")[0]
+    for ip in (nat_ip, aks_ip):
+        assert ip["location"] == nat["location"] == cluster["location"]
+        assert "uniqueString(parameters('publicIpTag'))" in ip["name"]
+    assert "empty(parameters('publicIpTag'))" in nat_ip["properties"]["ipTags"]
+    assert "'FirstPartyUsage'" in nat_ip["properties"]["ipTags"]
+    assert aks_ip["condition"] == "[not(empty(parameters('publicIpTag')))]"
+    assert aks_ip["properties"]["ipTags"] == [
+        {"ipTagType": "FirstPartyUsage", "tag": "[parameters('publicIpTag')]"}
+    ]
+    profile = cluster["properties"]["networkProfile"]["loadBalancerProfile"]
+    assert profile.startswith("[if(empty(parameters('publicIpTag')), createObject('managedOutboundIPs'")
+    assert "createObject('outboundIPs'" in profile
+    assert "resourceId('Microsoft.Network/publicIPAddresses'" in profile
+    access = next(role for role in resources(aks, "Microsoft.Authorization/roleAssignments")
+                  if "Microsoft.Network/publicIPAddresses" in role.get("scope", ""))
+    assert access["condition"] == aks_ip["condition"]
+    assert "control-plane" in access["properties"]["principalId"]
+    assert any("publicIPAddresses" in dependency and "roleAssignments" in dependency
+               for dependency in cluster["dependsOn"])
+    assert all(not pool["enableNodePublicIP"] for pool in cluster["properties"]["agentPoolProfiles"])

@@ -98,6 +98,43 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.LabError, "different tenant"):
                 lab.check_account(configuration())
 
+    def test_ip_tagging_is_optional_and_region_checks_are_component_scoped(self):
+        config = configuration()
+        config["deployment"]["location"] = "westus3"
+        for component in ("network", "aks"):
+            lab.validate_config(config, component)
+            config["network"]["publicIpTag"] = ""
+            lab.validate_config(config, component)
+        config["network"].update(publicIpTag="ExampleAllocation", publicIpTagAllowedLocations=["centralus"])
+        lab.validate_config(config, "sql")
+        for component in ("network", "aks", "all"):
+            with self.subTest(component=component), self.assertRaisesRegex(lab.LabError, "share the VNet/NAT/AKS region"):
+                lab.validate_config(config, component)
+        for location in ("centralus", "eastus", "eastus2"):
+            config["deployment"]["location"] = location
+            config["network"]["publicIpTagAllowedLocations"] = ["centralus", "eastus", "eastus2"]
+            lab.validate_config(config)
+
+    def test_invalid_ip_tag_settings_fail_before_azure_access(self):
+        settings = [
+            {"publicIpTag": None},
+            {"publicIpTag": "<ALLOCATION_TAG>"},
+            {"publicIpTag": " "},
+            {"publicIpTag": "ExampleAllocation"},
+            {"publicIpTag": "ExampleAllocation", "publicIpTagAllowedLocations": []},
+            {"publicIpTag": "ExampleAllocation", "publicIpTagAllowedLocations": "eastus2"},
+            {"publicIpTag": "ExampleAllocation", "publicIpTagAllowedLocations": [None]},
+            {"publicIpTag": "ExampleAllocation", "publicIpTagAllowedLocations": ["<REGION>"]},
+            {"publicIpTag": "ExampleAllocation", "publicIpTagAllowedLocations": ["centralus"]},
+        ]
+        for setting in settings:
+            for component in ("network", "aks", "all"):
+                config = configuration()
+                config["network"].update(setting)
+                with self.subTest(setting=setting, component=component), patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=config), patch.object(lab, "check_account") as account:
+                    self.assertEqual(lab.main(["deploy", "--component", component]), 1)
+                    account.assert_not_called()
+
     def test_cleanup_requires_exact_confirmation_before_azure_calls(self):
         with patch.object(lab, "az") as az, patch.object(lab, "check_group") as group:
             with self.assertRaises(lab.LabError):

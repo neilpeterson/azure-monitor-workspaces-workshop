@@ -154,6 +154,22 @@ def validate_config(config, component="all"):
         raise LabError("Refusing to target an existing shared reference resource group")
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,20}", deployment["namePrefix"]):
         raise LabError("namePrefix must be 3-21 lowercase letters/digits/hyphens, starting with a letter")
+    if selected & {"network", "aks"}:
+        network = config.get("network", {})
+        tag = network.get("publicIpTag", "")
+        if not isinstance(tag, str) or (tag and (tag != tag.strip() or "<" in tag or ">" in tag)):
+            raise LabError("network.publicIpTag must be empty or a resolved IP allocation tag")
+        if tag:
+            locations = network.get("publicIpTagAllowedLocations", [])
+            if not isinstance(locations, list) or not locations or any(
+                    not isinstance(location, str) or not re.fullmatch(r"[a-z0-9]+", location)
+                    for location in locations):
+                raise LabError("network.publicIpTagAllowedLocations must list approved Azure region names")
+            if deployment["location"].lower().replace(" ", "") not in locations:
+                raise LabError(
+                    "Tagged public IPs must share the VNet/NAT/AKS region; "
+                    "deployment.location must be in network.publicIpTagAllowedLocations"
+                )
     if "developerAccess.publicIpv4Cidr" in fields:
         try:
             cidr = ipaddress.ip_network(config["developerAccess"]["publicIpv4Cidr"], strict=True)
