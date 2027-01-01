@@ -59,5 +59,17 @@ type WorkshopConfig = {
   }
   healthModel: {
     location: string
+    settings: {
+      errorDegradedPercent: int?
+      errorUnhealthyPercent: int?
+      latencyDegradedMs: int?
+      latencyUnhealthyMs: int?
+      windowMinutes: int?
+      ingestionDelayMinutes: int?
+      refreshMinutes: int?
+      minimumSamples: int?
+      syntheticReadEnabled: bool?
+      syntheticLocations: string[]?
+    }?
   }
 }

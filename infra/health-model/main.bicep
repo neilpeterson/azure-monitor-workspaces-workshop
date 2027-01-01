@@ -1,9 +1,12 @@
 targetScope = 'resourceGroup'
 
-@description('Separate post-milestone opt-in. False creates no resources; never include this module in the initial deployment.')
+@description('False creates no resources. Full deployment enables this module after application smoke checks.')
 param enableHealthModel bool = false
 param location string
 param healthModelName string
+param frontDoorUrl string
+param webTestLocation string
+param settings object = {}
 param workspaceName string
 param applicationInsightsName string
 param frontDoorName string
@@ -24,6 +27,9 @@ module model './model.bicep' = if (enableHealthModel) {
   params: {
     location: location
     healthModelName: healthModelName
+    frontDoorUrl: frontDoorUrl
+    webTestLocation: webTestLocation
+    settings: settings
     workspaceName: workspaceName
     applicationInsightsName: applicationInsightsName
     frontDoorName: frontDoorName
@@ -44,3 +50,4 @@ module model './model.bicep' = if (enableHealthModel) {
 output enabled bool = enableHealthModel
 output healthModelResourceId string = enableHealthModel ? model!.outputs.healthModelResourceId : ''
 output healthModelPrincipalId string = enableHealthModel ? model!.outputs.healthModelPrincipalId : ''
+output syntheticTestName string = enableHealthModel ? model!.outputs.syntheticTestName : ''

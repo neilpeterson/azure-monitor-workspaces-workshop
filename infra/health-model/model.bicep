@@ -2,6 +2,9 @@ targetScope = 'resourceGroup'
 
 param location string
 param healthModelName string
+param frontDoorUrl string
+param webTestLocation string
+param settings object
 param workspaceName string
 param applicationInsightsName string
 param frontDoorName string
@@ -16,6 +19,51 @@ param catalogServiceName string
 param inventoryRoleName string
 param catalogRoleName string
 param tags object
+
+var tuning = union(loadJsonContent('settings.json'), settings)
+var queryWindowStart = tuning.windowMinutes + tuning.ingestionDelayMinutes
+var queryTimeGrain = 'PT${queryWindowStart + 1}M'
+var refreshInterval = tuning.refreshMinutes == 60 ? 'PT1H' : 'PT${tuning.refreshMinutes}M'
+var syntheticTestName = '${healthModelName}-stock-read'
+
+resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: applicationInsightsName
+}
+
+resource readTest 'Microsoft.Insights/webtests@2022-06-15' = {
+  name: syntheticTestName
+  location: webTestLocation
+  kind: 'standard'
+  tags: union(tags, {
+    'hidden-link:${appInsights.id}': 'Resource'
+  })
+  properties: {
+    Name: syntheticTestName
+    SyntheticMonitorId: syntheticTestName
+    Kind: 'standard'
+    Enabled: tuning.syntheticReadEnabled
+    Frequency: 300
+    Timeout: 30
+    RetryEnabled: false
+    Locations: [for id in tuning.syntheticLocations: { Id: id }]
+    Request: {
+      RequestUrl: '${frontDoorUrl}/stock/SKU-1001'
+      HttpVerb: 'GET'
+      FollowRedirects: false
+      ParseDependentRequests: false
+    }
+    ValidationRules: {
+      ExpectedHttpStatusCode: 200
+      SSLCheck: true
+      SSLCertRemainingLifetimeCheck: 7
+      ContentValidation: {
+        ContentMatch: 'SKU-1001'
+        IgnoreCase: false
+        PassIfTextFound: true
+      }
+    }
+  }
+}
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
@@ -128,9 +176,10 @@ resource authentication 'Microsoft.CloudHealth/healthmodels/authenticationsettin
 }
 
 var graph = loadJsonContent('model.json')
-var requestTemplate = loadTextContent('queries/requests.kql')
-var podTemplate = loadTextContent('queries/pods.kql')
-var dependencyTemplate = loadTextContent('queries/dependencies.kql')
+var requestTemplate = replace(replace(loadTextContent('queries/requests.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
+var podTemplate = replace(replace(loadTextContent('queries/pods.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
+var dependencyTemplate = replace(replace(replace(loadTextContent('queries/dependencies.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__MIN_SAMPLES__', string(tuning.minimumSamples))
+var syntheticTemplate = replace(replace(replace(replace(loadTextContent('queries/availability.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__APP_ID_JSON__', string([appInsights.id])), '__TEST_NAME_JSON__', string([syntheticTestName]))
 var appIdJson = string([resourceId('Microsoft.Insights/components', applicationInsightsName)])
 var roles = {
   inventory: inventoryRoleName
@@ -148,12 +197,12 @@ var resources = {
   'catalog-sql': catalogDatabase.id
 }
 var errorRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 5 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 20 }
+  degradedRule: { operator: 'GreaterThanOrEqual', threshold: tuning.errorDegradedPercent }
+  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: tuning.errorUnhealthyPercent }
 }
 var latencyRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 1000 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 3000 }
+  degradedRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyDegradedMs }
+  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyUnhealthyMs }
 }
 var coverageRules = {
   degradedRule: { operator: 'GreaterThanOrEqual', threshold: 1 }
@@ -167,11 +216,11 @@ var requestSignals = [
   {
     name: 'server-errors'
     unit: 'Percent'
-    value: 'iff(Observed < 5, real(null), 100.0 * Failed / Requests)'
+    value: 'iff(Observed < ${tuning.minimumSamples}, real(null), 100.0 * Failed / Requests)'
     rules: errorRules
   }
-  { name: 'latency-p95', unit: 'MilliSeconds', value: 'iff(Observed < 5, real(null), P95)', rules: latencyRules }
-  { name: 'sample-coverage', unit: 'Count', value: 'iff(Observed < 5, 1.0, 0.0)', rules: coverageRules }
+  { name: 'latency-p95', unit: 'MilliSeconds', value: 'iff(Observed < ${tuning.minimumSamples}, real(null), P95)', rules: latencyRules }
+  { name: 'sample-coverage', unit: 'Count', value: 'iff(Observed < ${tuning.minimumSamples}, 1.0, 0.0)', rules: coverageRules }
 ]
 
 // The service creates a root whose entity name equals the model name.
@@ -225,8 +274,8 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                         metricName: entity.kind == 'database' ? 'availability' : 'OriginHealthPercentage'
                         aggregationType: 'Average'
                         dataUnit: 'Percent'
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT5M'
+                        refreshInterval: refreshInterval
+                        timeGrain: 'PT${tuning.windowMinutes}M'
                         evaluationRules: availabilityRules
                       }
                     ]
@@ -251,8 +300,8 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                         )
                         valueColumnName: 'value'
                         dataUnit: 'Percent'
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT10M'
+                        refreshInterval: refreshInterval
+                        timeGrain: queryTimeGrain
                         evaluationRules: errorRules
                       }
                     ]
@@ -275,8 +324,8 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                         )
                         valueColumnName: 'value'
                         dataUnit: signal.unit
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT10M'
+                        refreshInterval: refreshInterval
+                        timeGrain: queryTimeGrain
                         evaluationRules: signal.rules
                       }),
                       entity.kind == 'service'
@@ -295,8 +344,8 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                               )
                               valueColumnName: 'value'
                               dataUnit: 'Count'
-                              refreshInterval: 'PT1M'
-                              timeGrain: 'PT10M'
+                              refreshInterval: refreshInterval
+                              timeGrain: queryTimeGrain
                               evaluationRules: {
                                 unhealthyRule: { operator: 'LessThan', threshold: 1 }
                               }
@@ -323,9 +372,33 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                               )
                               valueColumnName: 'value'
                               dataUnit: 'Percent'
-                              refreshInterval: 'PT1M'
-                              timeGrain: 'PT10M'
+                              refreshInterval: refreshInterval
+                              timeGrain: queryTimeGrain
                               evaluationRules: errorRules
+                            }
+                          ]
+                        : [],
+                      entity.name == 'stock-read' && tuning.syntheticReadEnabled
+                        ? [
+                            {
+                              name: 'synthetic-read-errors'
+                              signalKind: 'LogAnalyticsQuery'
+                              queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
+                              valueColumnName: 'value'
+                              dataUnit: 'Percent'
+                              refreshInterval: refreshInterval
+                              timeGrain: queryTimeGrain
+                              evaluationRules: errorRules
+                            }
+                            {
+                              name: 'synthetic-read-coverage'
+                              signalKind: 'LogAnalyticsQuery'
+                              queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
+                              valueColumnName: 'value'
+                              dataUnit: 'Count'
+                              refreshInterval: refreshInterval
+                              timeGrain: queryTimeGrain
+                              evaluationRules: coverageRules
                             }
                           ]
                         : []
@@ -364,3 +437,4 @@ resource relationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11
 
 output healthModelResourceId string = healthModel.id
 output healthModelPrincipalId string = healthModel.identity.principalId
+output syntheticTestName string = syntheticTestName

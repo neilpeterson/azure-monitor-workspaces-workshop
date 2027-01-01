@@ -1,15 +1,90 @@
-# Monitoring and the explicitly deferred health model
+# Monitoring and the health model
 
-## Delivery gate
+## Delivery sequence
 
-Deploy basic monitoring with the initial application. **Do not include the health
-model in the initial/full deployment.** Review Milestone A (anonymous lab
-end-to-end requests, traces, database access, failure recovery) before explicitly
-opting into the separate health-model deployment. The public entry point is
-`infra/health-model/main.bicep`; its `enableHealthModel` defaults to `false`, which
-creates no resources and returns empty model IDs. `model.bicep` is its internal
-implementation, not a deployment target. Setting the gate back to false during
-an incremental deployment does **not** delete an existing model.
+`make deploy` deploys basic monitoring and the application, runs public API smoke
+checks, then deploys the health model and read-availability test. A failed
+application stage prevents that run's health-model deployment. Full preflight
+checks health-model configuration and provider availability before creating
+resources. `make what-if` includes the model in its composed resource preview,
+but cannot run application readiness or smoke checks.
+
+The primitive entry point is `infra/health-model/main.bicep`; its
+`enableHealthModel` defaults to `false` for direct module callers. The full
+deployment explicitly enables it. `model.bicep` is the internal implementation.
+Disabling a primitive module in an incremental deployment does **not** delete
+an existing model or web test. Component-only deployment retains its explicit
+`ENABLE_HEALTH_MODEL=1` flag.
+
+## Configuration and commands
+
+Use the same inherited parameter file as the application. The model is included
+in ordinary `make deploy`; the commands below update it independently without an
+image rebuild or AKS rollout.
+
+```powershell
+make what-if PARAMS=infra/parameters/local.bicepparam COMPONENT=health-model ENABLE_HEALTH_MODEL=1
+make deploy-health-model PARAMS=infra/parameters/local.bicepparam ENABLE_HEALTH_MODEL=1
+make traffic PARAMS=infra/parameters/local.bicepparam DURATION=900 INTERVAL=5
+```
+
+Run `make health-check` in another terminal after a complete observation window.
+It checks all expected entities, signal count, paid-signal evaluation freshness,
+known signal states, sample coverage, and the root state using the service's
+evaluated results (and therefore the model's data-access identity). A green root
+alone is insufficient. For a partial-failure exercise use
+`make health-check EXPECTED_STATE=Degraded`; coverage and freshness checks still
+apply. An Unknown SQL dependency during a database outage can intentionally
+prevent a successful evidence check even if root propagation is correct.
+
+Deployment checks provider registration, advertised model region/API, and prints
+an initial evaluation report. Initial Unknown/missing telemetry is reported as
+pending, not proof of health; `make health-check` exits nonzero until its criteria
+are met. It neither generates traffic nor retries indefinitely. Unsupported
+Resource Health and missing telemetry must be investigated, not bypassed.
+
+`config.healthModel.location` selects the model region independently. The web test
+uses the application's monitoring region. Optional overrides under
+`config.healthModel.settings` merge with `infra/health-model/settings.json`:
+
+| Setting | Default | Allowed values / meaning |
+| --- | --- | --- |
+| `errorDegradedPercent`, `errorUnhealthyPercent` | 5, 20 | Integer percentages; 0 < degraded < unhealthy <= 100. |
+| `latencyDegradedMs`, `latencyUnhealthyMs` | 1000, 3000 | Integer milliseconds; 0 < degraded < unhealthy <= 60000. |
+| `windowMinutes` | 5 | 5, 15, 30, or 60; metric and KQL observation window. |
+| `ingestionDelayMinutes` | 2 | 0..15; KQL window ends this many minutes ago. |
+| `refreshMinutes` | 1 | 1, 5, 10, 15, 30, or 60. |
+| `minimumSamples` | 5 | 1..1000 observed application spans before evaluating request/dependency rates. |
+| `syntheticReadEnabled` | true | Runs the Standard web test and attaches its two read-operation signals. |
+| `syntheticLocations` | Three Azure test-location IDs | 1..16 unique IDs; use supported Application Insights availability locations, not Azure region names. |
+
+For example, inside the local file's `config` object:
+
+```bicep
+healthModel: {
+  ...base.config.healthModel
+  location: '<HEALTH_MODEL_REGION>'
+  settings: {
+    windowMinutes: 5
+    minimumSamples: 5
+    syntheticReadEnabled: true
+  }
+}
+```
+
+Make traffic options are `COUNT` (1..1000, default 30), `INTERVAL` (seconds, default
+5), and `DURATION` (0..3600 seconds, default 0). A nonzero duration replaces the
+iteration count and requires an interval of at least five seconds, keeping a
+single runner's three-request cycle below the shared 60/minute API limit.
+Other callers can still exhaust that limit. A cycle already started finishes its
+compensating write even after the duration expires; failed restoration stops the
+runner. Inspect stock/history before retrying non-idempotent adjustments.
+
+Successful application rollouts, health-model deployment, fault configuration,
+and resets add annotations if this lab's model exists. Annotation failures emit
+warnings without turning a successful recovery into a failed operation.
+The operator needs annotation write access on the model. These use the ARM REST
+API through the existing Azure CLI; no extra CLI extension is required.
 
 No Azure resources were created to validate this implementation. Compilation is
 not proof of regional availability, successful ingestion, permissions, or live
@@ -61,7 +136,7 @@ and dependency outputs into these inputs; modules do not read a shared config.
 | --- | --- | --- |
 | `monitoring/main.bicep` | Required strings `location`, `workspaceName`, `applicationInsightsName`; `tags` object = `{}`; `retentionInDays` int = `30` | Strings `workspaceResourceId`, `workspaceCustomerId`, `applicationInsightsResourceId`, `applicationInsightsName`, `applicationInsightsAppId`, `applicationInsightsConnectionString` |
 | `monitoring/publisher.bicep` | Required strings `applicationInsightsName`, `principalId` (managed identity object/principal ID, **not client ID**) | String `roleAssignmentResourceId` |
-| `health-model/main.bicep` | Required strings `location`, `healthModelName`, `workspaceName`, `applicationInsightsName`, `frontDoorName`, `apimName`, `aksName`, `sqlServerName`, `inventoryDatabaseName`, `catalogDatabaseName`; `enableHealthModel` bool = `false`; `kubernetesNamespace` = `inventory`; `inventoryServiceName` = `inventory-api`; `catalogServiceName` = `catalog-api`; `inventoryRoleName` = `inventory-api`; `catalogRoleName` = `catalog-api`; `tags` object = `{}` | Bool `enabled`; strings `healthModelResourceId`, `healthModelPrincipalId` (empty when disabled) |
+| `health-model/main.bicep` | Required strings `location`, `healthModelName`, `frontDoorUrl`, `webTestLocation`, `workspaceName`, `applicationInsightsName`, `frontDoorName`, `apimName`, `aksName`, `sqlServerName`, `inventoryDatabaseName`, `catalogDatabaseName`; `settings` object = `{}`; `enableHealthModel` bool = `false`; `kubernetesNamespace` = `inventory`; `inventoryServiceName` = `inventory-api`; `catalogServiceName` = `catalog-api`; `inventoryRoleName` = `inventory-api`; `catalogRoleName` = `catalog-api`; `tags` object = `{}` | Bool `enabled`; strings `healthModelResourceId`, `healthModelPrincipalId`, `syntheticTestName` (empty when disabled) |
 
 The connection string is non-secret routing metadata only because local auth is
 disabled. Do not apply that assumption to a separate key-authenticated resource.
@@ -132,10 +207,10 @@ request streams; monitoring errors still require investigation.
 
 ## Signals, windows, missing data, and recovery
 
-All paid signals refresh every minute. Platform metrics aggregate over five
+By default, paid signals refresh every minute. Platform metrics aggregate over five
 minutes. KQL retrieves a five-minute window **ending two minutes ago**
 (`ago(7m)..ago(2m)`) to allow ingestion latency; the enclosing query time grain is
-ten minutes. Every query emits one numeric `value` column (possibly null for
+eight minutes (window + delay + one minute). Every query emits one numeric `value` column (possibly null for
 insufficient request evidence).
 
 | Entity/signal | Degraded | Unhealthy | Evidence |
@@ -149,6 +224,8 @@ insufficient request evidence).
 | Each SQL database: client failures | >=5% | >=20% | SQL AppDependencies from its owning role |
 | Each SQL database: platform availability | <100% | <90% | `Microsoft.Sql/servers/databases`, `availability`, Average |
 | Front Door: origin reachability | <100% | <90% | `Microsoft.Cdn/profiles`, `OriginHealthPercentage`, Average |
+| Read operation: synthetic errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
+| Read operation: synthetic coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
 | APIM, AKS, both SQL databases | platform-defined | platform-defined | Azure Resource Health |
 
 `KubePodInventory.PodStatus=Running` is **not** the Kubernetes Ready condition;
@@ -177,12 +254,27 @@ the window, normally **up to eight minutes plus ingestion/service propagation**.
 There is no custom hysteresis or guarantee of an exact deadline. Wait through a
 complete window, inspect source queries, and verify both operation and root states.
 
+The Standard availability test makes an HTTPS GET to the Front Door output URL
+at `/stock/SKU-1001` every five minutes from each configured location. It checks
+HTTP 200, certificate validity/remaining lifetime, and `SKU-1001` in the response;
+redirects, retries and dependent-resource downloads are disabled. Its results
+contribute only to Read stock. It does not exercise Catalog or stock writes.
+Failures before Inventory receives a request are visible in this independent
+signal. WAF/rate limits still apply; no bypass rule or caller credential is added.
+Verify the platform test can publish to the Entra-only Application Insights
+resource without weakening its authentication configuration.
+
+Setting `syntheticReadEnabled=false` explicitly disables the existing web test on
+redeployment and omits its two signals; the resource is not conditionally omitted
+and accidentally left running. An entirely disabled health-model deployment
+does not update or disable an already-deployed web test.
+
 Platform Resource Health is not a probe of APIM policies, AKS pods, Entra login,
 or SQL permissions. Front Door origin probes must exercise the configured APIM
 probe path without depending on Catalog; they are not full business transactions.
-Run anonymous end-to-end lab smoke/traffic as well. If failed
-requests never reach Inventory, operation coverage degrades while ingress and
-platform evidence aid diagnosis; do not claim comprehensive synthetic monitoring.
+Run anonymous end-to-end lab smoke/traffic as well. If failed requests never reach
+Inventory, operation coverage degrades while the read synthetic test and ingress
+evidence aid diagnosis. There is no continuous synthetic adjustment runner.
 
 ## Verification and exercises after explicit deployment
 
@@ -219,14 +311,25 @@ against a live workspace**; source ingestion and actual exporter naming remain
 mandatory live acceptance checks. The templates contain no health-model API
 blocker; live availability and Milestone B demonstration remain unverified.
 
-Costs: 20 metric/log signals plus four free Resource Health signals, subject to
-current service billing; Log Analytics ingestion/retention and Application Insights
+Costs: 22 metric/log signals with read synthetics enabled (20 when disabled),
+plus four free Resource Health signals, subject to current service billing.
+Standard availability test executions are charged separately per location/run;
+Log Analytics ingestion/retention and Application Insights
 usage are additional. Log signals run each minute even in an idle lab. Delete the
 health model after the exercise to stop its signal charges; deleting it removes
-entities but not represented resources. Also remove its six role assignments
+entities but not represented resources. Separately disable/delete its named
+`Microsoft.Insights/webtests` resource, which is not a child of the model and
+otherwise keeps running and billing. Also remove its six role assignments
 (one workspace plus five represented resources) by exact assignment ID/scope
 before deleting the model identity to avoid orphaned role assignments. Do not
 delete shared monitored resources or pre-existing resources referenced by AGENTS.
+
+Follow-ups remain explicit: per-operation health objectives, approved action
+groups/entity alerts, and a scheduled write-test runner with a dedicated SKU and
+safe compensation. Discovery, dynamic thresholds, external health reports,
+Prometheus, nested models, and SRE remediation are not part of this increment.
+The model's own Metrics blade provides resource-level telemetry independently of
+entity health; no model-level alerts are enabled.
 
 ## Official sources
 

@@ -6,7 +6,7 @@ LAB := $(PYTHON) scripts/lab.py --params "$(PARAMS)"
 
 .DEFAULT_GOAL := help
 .NOTPARALLEL:
-.PHONY: help check test plan deploy what-if images bootstrap render apps smoke traffic fault reset destroy $(COMPONENTS) $(addprefix deploy-,$(COMPONENTS))
+.PHONY: help check test plan deploy what-if images bootstrap render apps smoke traffic health-check fault reset destroy $(COMPONENTS) $(addprefix deploy-,$(COMPONENTS))
 
 ifneq ($(filter deploy,$(MAKECMDGOALS)),)
 ifneq ($(word 2,$(SELECTED)),)
@@ -50,8 +50,14 @@ $(COMPONENTS):
 what-if:
 	@$(LAB) what-if --component "$(or $(COMPONENT),all)" $(if $(filter 1,$(ENABLE_HEALTH_MODEL)),--enable-health-model,)
 
-images bootstrap render apps smoke traffic reset:
+images bootstrap render apps smoke reset:
 	@$(LAB) $@
+
+traffic:
+	@$(LAB) traffic --count "$(or $(COUNT),30)" --interval "$(or $(INTERVAL),5)" --duration "$(or $(DURATION),0)"
+
+health-check:
+	@$(LAB) health-check --expected-state "$(or $(EXPECTED_STATE),Healthy)"
 
 fault:
 	@$(LAB) fault --service "$(or $(SERVICE),catalog)" --error-rate "$(or $(ERROR_RATE),0)" --latency-ms "$(or $(LATENCY_MS),0)"

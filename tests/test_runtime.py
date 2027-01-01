@@ -159,6 +159,28 @@ def test_traffic_stops_if_compensation_fails(monkeypatch):
         runtime.traffic("https://example.test", 10, 0)
 
 
+def test_timed_traffic_finishes_compensation_even_after_deadline(monkeypatch):
+    clock = [0]
+    calls = []
+    def request(url, path, payload=None):
+        clock[0] += 1
+        calls.append(payload)
+        return (201 if payload else 200), {}
+    monkeypatch.setattr(runtime, "request", request)
+    monkeypatch.setattr(runtime.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(runtime.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    result = runtime.traffic("https://example.test", 30, 5, duration=1)
+    assert result["iterations"] == 1
+    assert [body["delta"] for body in calls if body] == [1, -1]
+
+
+@pytest.mark.parametrize("duration,interval", [(-1, 5), (3601, 5), (900, 0), (900, 1)])
+def test_timed_traffic_rejects_unbounded_or_excessive_request_rates(monkeypatch, duration, interval):
+    monkeypatch.setattr(runtime, "request", lambda *a, **k: pytest.fail("Unexpected request"))
+    with pytest.raises(ValueError, match="duration"):
+        runtime.traffic("https://example.test", 30, interval, duration)
+
+
 def test_requests_do_not_send_credentials_even_if_old_token_is_set(monkeypatch):
     monkeypatch.setenv("LAB_BEARER_TOKEN", "unused-test-token")
     opener = MagicMock()

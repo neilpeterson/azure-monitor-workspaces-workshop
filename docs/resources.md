@@ -122,11 +122,32 @@ Pod/ReplicaSet names and counts change with rollouts or autoscaling.
 
 ## Not deployed
 
-- Azure Monitor health model and its entities/signals: deferred follow-up.
 - A separate Azure Monitor workspace for managed Prometheus or Grafana.
 - Custom domains and application TLS certificates.
 - API caller-authentication app registrations.
 - SRE workload connectors, agent logic, or automated remediation.
+
+### Health-model resources (source-defined, pending live inventory refresh)
+
+`make deploy` adds the following after successful application smoke checks.
+`make deploy-health-model PARAMS=infra/parameters/local.bicepparam ENABLE_HEALTH_MODEL=1`
+updates them independently using the same parameter file and deployment outputs:
+
+| Resource / configuration | Purpose |
+| --- | --- |
+| `<HEALTH_MODEL>` (`Microsoft.CloudHealth/healthmodels`) | Operation-aware workload health with a system-assigned identity. |
+| Model children | One authentication setting, ten entities including the root, thirteen relationships, twenty-two paid metric/log signals and four free Resource Health signals with default settings. |
+| Six role assignments | Reader on Front Door, APIM, AKS and each SQL database; Monitoring Reader on the existing workspace. |
+| `<HEALTH_MODEL>-stock-read` (`Microsoft.Insights/webtests`) | Standard HTTPS GET test through Front Door, linked to existing Application Insights; three test locations, every five minutes per location. |
+| Data annotations | Deployment, fault-configuration and reset events on model entities; these are data, not additional resources. |
+
+The read test can be disabled through shared configuration; the resource remains
+with `Enabled=false` and its two model signals are omitted. Removing the
+component-only opt-in flag does not delete resources or exclude the model from
+full deployment. See
+[health-model cost and cleanup guidance](health-model.md). No new workspace,
+Prometheus pipeline, action group, or scheduled write-test runner is added.
+This section does not change the historical live resource count above.
 
 **Cost/cleanup:** the idle ACR pool does not eliminate registry, NAT/public-IP,
 AKS node/disk, APIM, Front Door/WAF, SQL, monitoring, or SRE costs. Follow the

@@ -74,6 +74,32 @@ Azure deployment, AKS administration, SQL, workload identities, monitoring, and
 SRE Agent access still use Entra. Restoring API caller authentication is an
 explicit follow-up in `TASKS.md` before any non-lab use or sensitive data.
 
+## Health-model exercise
+
+Full deployment includes the health model after successful API smoke checks.
+Follow [health-model configuration](health-model.md) to set its region and signal
+settings. To update just the model and then generate exercise traffic:
+
+```powershell
+make deploy-health-model PARAMS=infra/parameters/local.bicepparam ENABLE_HEALTH_MODEL=1
+make traffic PARAMS=infra/parameters/local.bicepparam DURATION=900 INTERVAL=5
+```
+
+In another terminal, run `make health-check` after a full observation/ingestion
+window. Use `make fault SERVICE=catalog ERROR_RATE=1` for a partial outage,
+then `make health-check EXPECTED_STATE=Degraded` after signals catch up. Confirm
+reads still succeed while adjustments fail; reset with `make reset` and keep
+traffic running until `make health-check` succeeds again. Failed compensation
+requires inspecting stock before restarting traffic.
+
+The new Standard availability test checks public reads continuously, not writes.
+Both operations still need sufficient request evidence during the exercise.
+Annotations mark successful fault configuration and reset; missing/stale evidence
+can fail a health check even when the root shows the expected state. Model
+signals and Standard test executions cost extra. Omitting the component-only
+flag does not delete resources; separately disable/delete its web test during
+model-only cleanup. A later full deployment recreates the model/test.
+
 ## Deploy or resume
 
 ```bash
@@ -82,8 +108,10 @@ make deploy PARAMS=infra/parameters/local.bicepparam
 
 Full deployment provisions infrastructure, publishes two immutable image
 references, initializes SQL with the administrator identity, applies workloads,
-and checks the request path. It excludes the deferred health model and HTTPS
-follow-up. Missing tools or unresolved environment fields must fail preflight,
+and checks the request path, then deploys the health model and read-availability
+test. Set `healthModel.location` and register `Microsoft.CloudHealth` before
+deployment. HTTPS for private ingress remains deferred.
+Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.
 
 Set `config.apim.skuName` to `Developer` or `PremiumV2` in local parameters.

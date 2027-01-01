@@ -71,6 +71,21 @@ module sre './sre-agent.bicep' = {
   }
 }
 
+module health './health-model.bicep' = {
+  name: 'workshop-health-model'
+  params: {
+    config: config
+    enableHealthModel: true
+    dependencies: {
+      monitoring: monitoring.outputs.result
+      aks: aks.outputs.result
+      sql: sql.outputs.result
+      afd: afd.outputs.result
+      apim: apim.outputs.result
+    }
+  }
+}
+
 output result object = {
   monitoring: monitoring.outputs.result
   network: network.outputs.result
@@ -80,4 +95,5 @@ output result object = {
   afd: afd.outputs.result
   apim: apim.outputs.result
   sreAgent: sre.outputs.result
+  healthModel: health.outputs.result
 }

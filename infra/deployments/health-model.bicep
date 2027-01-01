@@ -9,6 +9,9 @@ module health '../health-model/main.bicep' = {
     enableHealthModel: enableHealthModel
     location: config.healthModel.location
     healthModelName: 'health-${config.deployment.namePrefix}'
+    settings: config.healthModel.?settings ?? {}
+    frontDoorUrl: dependencies.afd.endpointUrl
+    webTestLocation: config.deployment.location
     workspaceName: dependencies.monitoring.workspaceName
     applicationInsightsName: dependencies.monitoring.applicationInsightsName
     frontDoorName: dependencies.afd.profileName
@@ -30,4 +33,6 @@ output result object = {
   enabled: health.outputs.enabled
   resourceId: health.outputs.healthModelResourceId
   principalId: health.outputs.healthModelPrincipalId
+  name: 'health-${config.deployment.namePrefix}'
+  syntheticTestName: health.outputs.syntheticTestName
 }

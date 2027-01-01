@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -17,7 +18,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPONENTS = ("monitoring", "network", "acr", "aks", "sql", "afd", "apim", "sre-agent")
+COMPONENTS = ("monitoring", "network", "acr", "aks", "sql", "afd", "apim", "sre-agent", "health-model")
 DEPENDENCIES = {
     "monitoring": (),
     "network": ("monitoring",),
@@ -39,6 +40,7 @@ PROVIDERS = {
     "afd": {"Microsoft.Cdn", "Microsoft.Network", "Microsoft.Insights"},
     "apim": {"Microsoft.ApiManagement", "Microsoft.Authorization"},
     "sre-agent": {"Microsoft.App", "Microsoft.ManagedIdentity", "Microsoft.Authorization"},
+    "health-model": {"Microsoft.CloudHealth", "Microsoft.Insights", "Microsoft.Authorization"},
 }
 
 
@@ -130,6 +132,7 @@ def validate_config(config, component="all"):
         fields += ["sreAgent.name", "sreAgent.location", "sreAgent.operatorObjectId", "sreAgent.modelProvider"]
     if "health-model" in selected:
         fields.append("healthModel.location")
+        health_settings(config)
     for field in fields:
         value_at(config, field)
     for field in ("developerAccess.principalObjectId", "sqlAdmin.objectId", "sreAgent.operatorObjectId"):
@@ -232,6 +235,127 @@ def check_providers(config, component):
                            "--subscription", config["deployment"]["subscriptionId"])
         if provider.get("registrationState") != "Registered":
             raise LabError(f"Register {namespace} in the selected subscription before deployment")
+        if namespace == "Microsoft.CloudHealth":
+            model_type = next((item for item in provider.get("resourceTypes", [])
+                               if item["resourceType"].lower() == "healthmodels"), {})
+            location = config["healthModel"]["location"].lower().replace(" ", "")
+            if location not in [item.lower().replace(" ", "") for item in model_type.get("locations", [])]:
+                raise LabError("healthModel.location is not advertised by Microsoft.CloudHealth")
+            if "2026-11-01" not in model_type.get("apiVersions", []):
+                raise LabError("Microsoft.CloudHealth does not advertise the required 2026-11-01 API")
+
+
+def health_settings(config):
+    defaults = json.loads((ROOT / "infra/health-model/settings.json").read_text())
+    overrides = config.get("healthModel", {}).get("settings", {})
+    if not isinstance(overrides, dict) or set(overrides) - set(defaults):
+        raise LabError("Unknown healthModel.settings; use the documented signal settings")
+    settings = {**defaults, **overrides}
+    for key in ("errorDegradedPercent", "errorUnhealthyPercent", "latencyDegradedMs",
+                "latencyUnhealthyMs", "windowMinutes", "ingestionDelayMinutes",
+                "refreshMinutes", "minimumSamples"):
+        if type(settings[key]) is not int or settings[key] < 0:
+            raise LabError(f"healthModel.settings.{key} must be a nonnegative integer")
+    if not 0 < settings["errorDegradedPercent"] < settings["errorUnhealthyPercent"] <= 100:
+        raise LabError("Health error thresholds must satisfy 0 < degraded < unhealthy <= 100")
+    if not 0 < settings["latencyDegradedMs"] < settings["latencyUnhealthyMs"] <= 60000:
+        raise LabError("Health latency thresholds must satisfy 0 < degraded < unhealthy <= 60000")
+    if (settings["windowMinutes"] not in (5, 15, 30, 60)
+            or settings["refreshMinutes"] not in (1, 5, 10, 15, 30, 60)
+            or settings["ingestionDelayMinutes"] > 15
+            or not 1 <= settings["minimumSamples"] <= 1000):
+        raise LabError("Invalid health window, refresh interval, ingestion delay, or sample minimum")
+    locations = settings["syntheticLocations"]
+    if (type(settings["syntheticReadEnabled"]) is not bool
+            or not isinstance(locations, list) or not 1 <= len(locations) <= 16
+            or len(set(map(str, locations))) != len(locations)
+            or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9-]+", item) for item in locations)):
+        raise LabError("Synthetic settings require a boolean and 1..16 unique Azure test-location IDs")
+    return settings
+
+
+def health_model_id(config):
+    deployment = config["deployment"]
+    return (f"/subscriptions/{deployment['subscriptionId']}/resourceGroups/{deployment['resourceGroupName']}"
+            f"/providers/Microsoft.CloudHealth/healthmodels/health-{deployment['namePrefix']}")
+
+
+def health_report(config, *, expected_state=None):
+    settings = health_settings(config)
+    url = f"https://management.azure.com{health_model_id(config)}/entities?api-version=2026-11-01"
+    entities = []
+    while url:
+        response = az_json("rest", "--method", "get", "--url", url)
+        entities.extend(response.get("value", []))
+        url = response.get("nextLink")
+        if url and not url.startswith(f"https://management.azure.com{health_model_id(config)}/entities?"):
+            raise LabError("Unexpected health-model pagination URL")
+    graph = json.loads((ROOT / "infra/health-model/model.json").read_text())
+    root_name = f"health-{config['deployment']['namePrefix']}"
+    expected_names = {root_name, *(item["name"] for item in graph["entities"])}
+    issues = []
+    if {item["name"] for item in entities} != expected_names:
+        issues.append("Expected model entities are missing or unexpected entities are present")
+    now = datetime.now(timezone.utc)
+    max_age = (settings["refreshMinutes"] * 2 + settings["ingestionDelayMinutes"] + 5) * 60
+    report = []
+    count = 0
+    for entity in entities:
+        props = entity.get("properties", {})
+        name = entity["name"]
+        if props.get("provisioningState") != "Succeeded":
+            issues.append(f"{name}: provisioning is not Succeeded")
+        for group in (props.get("signalGroups") or {}).values():
+            if not group:
+                continue
+            signals = list(group.get("signals") or [])
+            resource_health = group.get("resourceHealth") or {}
+            if resource_health.get("enabled") == "Enabled":
+                signals.append({**resource_health, "name": "resource-health"})
+            for signal in signals:
+                count += 1
+                label = f"{name}/{signal['name']}"
+                status = signal.get("status") or {}
+                if status.get("healthState") not in ("Healthy", "Degraded", "Unhealthy"):
+                    issues.append(f"{label}: missing/Unknown evaluation; check telemetry and model RBAC")
+                if signal["name"] != "resource-health":
+                    try:
+                        reported = datetime.fromisoformat((status.get("reportedAt") or "").replace("Z", "+00:00"))
+                        age = (now - reported).total_seconds()
+                        if not -60 <= age <= max_age:
+                            issues.append(f"{label}: stale evaluation")
+                    except (TypeError, ValueError):
+                        issues.append(f"{label}: no valid evaluation timestamp")
+                if "coverage" in signal["name"] and status.get("value") != 0:
+                    issues.append(f"{label}: insufficient traffic or synthetic results")
+        report.append({"entity": name, "state": props.get("healthState", "Unknown")})
+    expected_count = 26 if settings["syntheticReadEnabled"] else 24
+    if count != expected_count:
+        issues.append(f"Expected {expected_count} signals, observed {count}")
+    root = next((item["state"] for item in report if item["entity"] == root_name), "Unknown")
+    if expected_state and root != expected_state:
+        issues.append(f"Root state is {root}; expected {expected_state}")
+    print(json.dumps({"entities": report, "evaluationIssues": issues}, indent=2))
+    if not expected_state and issues:
+        print("health-model: evaluation pending; sustain traffic and run make health-check after ingestion")
+    if expected_state and issues:
+        raise LabError("Health validation incomplete; sustain traffic, allow ingestion/RBAC propagation, then retry make health-check")
+
+
+def annotate_health(config, event, entity=None):
+    # An annotation failure must not make a successful rollout/fault reset look failed.
+    try:
+        model_id = health_model_id(config)
+        models = az_json("resource", "list", *scope(config),
+                         "--resource-type", "Microsoft.CloudHealth/healthmodels")
+        if not any(item["id"].lower() == model_id.lower() for item in models):
+            return
+        name = entity or f"health-{config['deployment']['namePrefix']}"
+        az("rest", "--method", "post",
+           "--url", f"https://management.azure.com{model_id}/entities/{name}/addDataAnnotation?api-version=2026-11-01",
+           "--body", json.dumps({"annotationDetails": {"event": event}, "description": event}))
+    except LabError as exc:
+        print(f"WARNING: operation succeeded, but health annotation failed: {exc}", file=sys.stderr)
 
 
 def scope(config):
@@ -439,6 +563,9 @@ def deploy_component(config, params, component, *, what_if=False):
             az("acr", "agentpool", "update", "--registry", registry["registryName"],
                "--name", registry["buildAgentPoolName"], "--count", "0",
                "--subscription", config["deployment"]["subscriptionId"])
+        if component == "health-model":
+            health_report(config)
+            annotate_health(config, "Health model deployment completed")
         print(f"{component}: deployment completed")
 
 
@@ -595,8 +722,14 @@ def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--params", default="infra/parameters/local.bicepparam")
     commands = result.add_subparsers(dest="action", required=True)
-    for name in ("check", "test", "plan", "images", "bootstrap", "render", "apps", "smoke", "traffic", "reset"):
+    for name in ("check", "test", "plan", "images", "bootstrap", "render", "apps", "smoke", "reset"):
         commands.add_parser(name)
+    sub = commands.add_parser("traffic")
+    sub.add_argument("--count", type=int, default=30)
+    sub.add_argument("--interval", type=float, default=5)
+    sub.add_argument("--duration", type=int, default=0)
+    sub = commands.add_parser("health-check")
+    sub.add_argument("--expected-state", choices=("Healthy", "Degraded", "Unhealthy"), default="Healthy")
     for name in ("deploy", "what-if"):
         sub = commands.add_parser(name)
         sub.add_argument("--component", choices=["all", *DEPENDENCIES], default="all")
@@ -613,10 +746,15 @@ def parser():
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.action == "traffic":
+            if (not 1 <= args.count <= 1000 or not 0 <= args.interval <= 60
+                    or not 0 <= args.duration <= 3600
+                    or (args.duration and not 5 <= args.interval <= 60)):
+                raise LabError("Traffic requires COUNT=1..1000, DURATION=0..3600, INTERVAL=0..60 (5..60 for timed runs)")
         if args.action == "plan":
-            print(" -> ".join(COMPONENTS))
-            print("Then: images -> bootstrap -> apps -> smoke")
-            print("Health model: separate opt-in after the running-app milestone. HTTPS: deferred.")
+            print(" -> ".join(name for name in COMPONENTS if name != "health-model"))
+            print("Then: images -> bootstrap -> apps -> smoke -> health-model")
+            print("Health model included in full deployment. HTTPS: deferred.")
             return 0
         if args.action == "check":
             local_check()
@@ -629,7 +767,7 @@ def main(argv=None):
         component = getattr(args, "component", "context")
         validate_config(config, component)
         if component == "health-model" and not args.enable_health_model:
-            raise LabError("Health model is a later milestone; set ENABLE_HEALTH_MODEL=1 explicitly")
+            raise LabError("For component-only health-model deployment, set ENABLE_HEALTH_MODEL=1")
         if args.action == "deploy" and component == "all":
             runtime_preflight()
         check_account(config)
@@ -639,15 +777,19 @@ def main(argv=None):
         if args.action in ("deploy", "what-if"):
             check_providers(config, component)
         check_group(config, create=args.action == "deploy")
+        if args.action == "health-check":
+            health_report(config, expected_state=args.expected_state)
+            return 0
         if args.action in ("deploy", "what-if"):
             if args.action == "what-if" and component == "all":
                 deploy_component(config, args.params, "main", what_if=True)
                 return 0
-            selected = COMPONENTS if component == "all" else (component,)
+            selected = tuple(name for name in COMPONENTS if name != "health-model") if component == "all" else (component,)
             for name in selected:
                 deploy_component(config, args.params, name, what_if=args.action == "what-if")
             if args.action == "deploy" and component == "all":
                 runtime_actions(config, ("images", "bootstrap", "apps", "smoke"), args)
+                deploy_component(config, args.params, "health-model")
         else:
             runtime_actions(config, (args.action,), args)
         return 0
@@ -694,16 +836,27 @@ def runtime_actions(config, actions, args):
             arguments.append("--execute")
         if action in ("smoke", "traffic"):
             arguments += ["--url", state["afd"]["endpointUrl"]]
+        timeout = 1800
+        if action == "traffic":
+            arguments += ["--count", args.count, "--interval", args.interval, "--duration", args.duration]
+            timeout = args.duration + 120 if args.duration else args.count * (90 + args.interval) + 30
         if action == "fault":
             arguments += ["--service", args.service, "--error-rate", args.error_rate,
                           "--latency-ms", args.latency_ms]
-        result = run(arguments, env=env, timeout=1800).strip()
+        result = run(arguments, env=env, timeout=timeout).strip()
         if action == "render":
             manifest = directory / "runtime.json"
             write_private(manifest, result + "\n")
             print(f"Rendered manifests: {manifest}")
         else:
             print(result)
+        if action == "apps":
+            annotate_health(config, "Application rollout completed")
+        elif action == "fault":
+            annotate_health(config, f"Fault configured: errorRate={args.error_rate}, latencyMs={args.latency_ms}",
+                            f"{args.service}-api")
+        elif action == "reset":
+            annotate_health(config, "Fault reset completed")
 
 
 if __name__ == "__main__":

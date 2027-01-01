@@ -68,5 +68,7 @@ param config = {
   }
   healthModel: {
     location: '<HEALTH_MODEL_REGION>'
+    // Optional overrides; defaults live in infra/health-model/settings.json.
+    settings: {}
   }
 }

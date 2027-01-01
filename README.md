@@ -4,121 +4,115 @@ A small inventory system for testing [Azure Monitor health models](https://learn
 
 ## Quickstart
 
-After the [one-time workstation/Azure setup](docs/workshop.md#before-deploying),
-run commands from the repository root on `staging`. All commands use your ignored
-`infra/parameters/local.bicepparam`; no direct script calls are needed.
-**No local Docker is required. Azure resources incur charges.**
+After the [one-time workstation/Azure setup](docs/workshop.md#before-deploying), run commands from the repository root.
 
-```bash
-make deploy
+```powershell
+make deploy PARAMS=infra/parameters/local.bicepparam
 ```
 
 This deploys the full lab end to end: Azure infrastructure, both image builds
 and scans in ACR, SQL initialization, generated AKS manifests and workloads,
-readiness checks, and public API smoke tests. No separate build or deployment
-commands are required. Commit tracked source changes before deploying.
+readiness checks, public API smoke tests, and then the health model with its
+read-availability test. No separate build or deployment commands are required.
+Set `config.healthModel.location` in the parameter file and register
+`Microsoft.CloudHealth` in the target subscription before deploying.
+Commit tracked source changes before deploying.
 
-Once the command succeeds, the Inventory API is accessible through Front Door.
-See [API examples](#test-the-deployed-api) to call it, or
-[troubleshooting](docs/troubleshooting.md) if deployment fails.
-Azure Monitor health models remain a separate, deferred phase.
 
 ## Target architecture
 
-The previous Developer-mode request path was validated on 2026-12-31.
-The diagram shows the new Premium v2 option, which still needs live validation
-after a fresh deployment. Health models remain deferred; see `TASKS.md`.
+### Application architecture
+
+The request path below shows the Premium v2 configuration. Build, registry, and
+SRE resources are omitted for clarity; they remain part of the lab. APIM and AKS
+share the lab's private application network.
+
+Stock reads use Inventory and its database. Adjustments also call Catalog and
+its database. Public API access is anonymous for this lab.
+
+**Lab-only HTTP:** Private application hops use HTTP solely to avoid creating and
+managing certificates for this lab. Use HTTPS for all application hops in any
+production deployment.
+
+```mermaid
+flowchart LR
+    Client["Client"] -->|HTTPS| AFD["Front Door + WAF"]
+
+    subgraph VNet["Private application VNet"]
+        APIM["APIM Premium v2"]
+        Gateway["AKS<br/>Private gateway"]
+        Inventory["AKS<br/>Inventory API"]
+        Catalog["AKS<br/>Catalog API"]
+        APIM -->|HTTP| Gateway
+        Gateway -->|HTTP| Inventory
+        Inventory -->|"HTTP / adjustments only"| Catalog
+    end
+
+    AFD -->|"HTTPS / Private Link"| APIM
+    Inventory -->|"TLS / private endpoint"| InventoryDB["Inventory SQL"]
+    Catalog -->|"TLS / private endpoint"| CatalogDB["Catalog SQL"]
+```
+
+### Health-model architecture
+
+The health model answers **"Can users read and adjust stock?"**, rather than just
+"Are the Azure resources running?" It is a health dependency graph, not another
+application request path. Each operation, service, or resource is an **entity**;
+telemetry-based **signals** determine its health.
 
 ```mermaid
 flowchart TB
-    Client["Anonymous client / lab only"] -->|HTTPS| AFD["Azure Front Door + WAF"]
-
-    subgraph VNet["VNet-connected application tier"]
-        APIM["APIM Premium v2 / internal VNet injection"]
-        subgraph AKS["AKS"]
-            Gateway["Internal load balancer + Gateway API"]
-            Inventory["Inventory API pod"]
-            Catalog["Catalog API pod"]
-            Gateway -->|HTTP| Inventory
-            Inventory -->|"HTTP / stock adjustments only"| Catalog
-        end
-        APIM -->|"Private HTTP :80"| Gateway
-    end
-
-    AFD -->|"HTTPS / Private Link + FDID policy"| APIM
-    Inventory -->|"TLS / private endpoint"| InventoryDB["Azure SQL / inventory database"]
-    Catalog -->|"TLS / private endpoint"| CatalogDB["Azure SQL / catalog database"]
-    ACR["Azure Container Registry"] -.->|"Image pull / private endpoint"| Inventory
-    ACR -.->|"Image pull / private endpoint"| Catalog
-    Build["ACR Tasks / private build pool"] -.->|"Build + push / private endpoint"| ACR
-    Scan["Local Trivy / no Docker"] -.->|"Scan digests / developer IP"| ACR
-    Inventory -.->|Telemetry| Monitor["Azure Monitor / Application Insights + workspaces"]
-    Catalog -.->|Telemetry| Monitor
-    APIM -.->|Diagnostics| Monitor
-    Monitor -.->|"Later milestone"| Health["Azure Monitor health model"]
-    SRE["Azure SRE Agent / deployment only / no workload connectors or agent logic"]
+    Root["Overall inventory workload health<br/>Rolls up the two operations"]
+    Root --> Read["Read stock"]
+    Root --> Adjust["Adjust stock"]
+    Read --> Shared["Shared dependencies<br/>Front Door + APIM + AKS<br/>Inventory API + Inventory SQL"]
+    Adjust --> Shared
+    Adjust --> CatalogHealth["Adjustment-only dependencies<br/>Catalog API + Catalog SQL"]
 ```
 
-Solid arrows show the request/data path; dashed arrows show image distribution,
-telemetry, or the later health-model phase. Other resource diagnostics also feed
-Azure Monitor. SRE Agent sits outside the request path; workload integrations are
-not configured in this phase.
+**How to read it:** Arrows point down to what an entity depends on; health rolls
+up in the opposite direction. Both operations need the shared dependencies, but
+only adjustments need Catalog. The bottom boxes group dependencies for clarity;
+the deployed model tracks them individually.
 
-Choose `config.apim.skuName` in the ignored parameter file:
+**What drives the health states:** Request errors and latency measure each
+operation. Readiness checks and pod counts assess the APIs; SQL availability and
+client failures assess the databases; Front Door origin metrics and Azure
+Resource Health assess the infrastructure. A public availability test also
+calls `GET /stock/SKU-1001` through Front Door to check the read path end to end.
+These signals use Azure Monitor metrics and application/pod telemetry in Log
+Analytics, evaluated against configured thresholds. Missing evidence can produce
+an **Unknown** state; it is not treated as proof of health.
 
-| Value | Front Door to APIM | APIM networking |
-| --- | --- | --- |
-| `Developer` (shared default) | Public HTTPS, restricted by the AFD service-tag NSG and exact FDID policy | External VNet injection |
-| `PremiumV2` | HTTPS over Front Door-managed Private Link, retaining the FDID policy | Internal VNet injection, delegated subnet, public network access disabled after connection approval |
-
-`make deploy` handles the Premium v2 connection request, approval, and public-access
-lockdown automatically. This requires private-endpoint approval permissions.
-Premium v2 costs more and requires a fresh instance, not an in-place SKU change.
-Private application traffic uses HTTP for now; HTTPS is a follow-up, not implied
-by VNet isolation. SQL connections remain encrypted with Entra workload identity.
-Developer administration/bootstrap uses narrow public-IP exceptions for the AKS
-API server, SQL, and ACR; the application gateway remains private.
-
-**Temporary lab exception:** caller authentication is disabled. Anyone who can
-reach the Front Door endpoint can read stock and submit adjustments without a
-token or API key. NSG/FDID restrictions protect the origin, not caller identity.
-Use disposable lab data only; restoring authentication is tracked in `TASKS.md`.
+**Example:** A Catalog failure can make Adjust stock **Unhealthy** while Read
+stock stays **Healthy**. The overall workload becomes **Degraded**, showing
+partial availability instead of reporting the whole application as down. The
+root is configured to become **Unhealthy** when both operations are non-healthy.
+See [health-model configuration](docs/health-model.md) for detailed signals and rollup.
 
 ## Test the deployed API
 
-Discover the public URL using the subscription and resource group from your
-local parameter file. No bearer token or API key is needed:
+Discover the public URL using the subscription and resource group from your local parameter file. No bearer token or API key is needed:
 
-```bash
-API_URL="$(az deployment group show \
-  --subscription '<SUBSCRIPTION_ID>' \
-  --resource-group '<RESOURCE_GROUP>' \
-  --name workshop-afd \
-  --query properties.outputs.result.value.endpointUrl --output tsv)"
+```powershell
+$ApiUrl = az deployment group show --subscription '<SUBSCRIPTION_ID>' --resource-group '<RESOURCE_GROUP>' --name workshop-afd --query properties.outputs.result.value.endpointUrl --output tsv
 ```
 
-```bash
+```powershell
 # Read all stock, one item, and its adjustment history (HTTP 200).
-curl --fail-with-body -sS "$API_URL/stock"
-curl --fail-with-body -sS "$API_URL/stock/SKU-1001"
-curl --fail-with-body -sS "$API_URL/stock/SKU-1001/adjustments"
+Invoke-RestMethod -Uri "$ApiUrl/stock" | ConvertTo-Json -Depth 10
+Invoke-RestMethod -Uri "$ApiUrl/stock/SKU-1001" | ConvertTo-Json -Depth 10
+Invoke-RestMethod -Uri "$ApiUrl/stock/SKU-1001/adjustments" | ConvertTo-Json -Depth 10
 
 # Automated read/write check using your configured lab's deployment outputs.
-make smoke
+make smoke PARAMS=infra/parameters/local.bicepparam
 ```
 
 To test writes manually, add one unit and then remove it. Both requests should
 return HTTP 201; adjustments exercise Inventory, Catalog, and both SQL databases.
 
-```bash
-curl --fail-with-body -sS -w '\nHTTP %{http_code}\n' \
-  "$API_URL/stock/SKU-1001/adjustments" \
-  -H 'Content-Type: application/json' \
-  -d '{"delta":1,"reason":"README test receive"}' &&
-curl --fail-with-body -sS -w '\nHTTP %{http_code}\n' \
-  "$API_URL/stock/SKU-1001/adjustments" \
-  -H 'Content-Type: application/json' \
-  -d '{"delta":-1,"reason":"README test restore"}'
+```powershell
+try { Invoke-RestMethod -Uri "$ApiUrl/stock/SKU-1001/adjustments" -Method Post -ContentType 'application/json' -Body '{"delta":1,"reason":"README test receive"}' -ErrorAction Stop; Invoke-RestMethod -Uri "$ApiUrl/stock/SKU-1001/adjustments" -Method Post -ContentType 'application/json' -Body '{"delta":-1,"reason":"README test restore"}' -ErrorAction Stop } catch { throw "Adjustment test failed; inspect stock/history before retrying. $($_.Exception.Message)" }
 ```
 
 These writes restore the quantity but leave adjustment-history records. If a
@@ -143,10 +137,8 @@ on 2026-12-31.
 | Network | VNet, four subnets, NSGs, private DNS, NAT gateway, public IPs, load balancers, NICs. |
 | Identity | AKS, workload, add-on, APIM, and SRE identities with scoped permissions. |
 | Observability | Log Analytics, Application Insights, data collection rule, diagnostics, smart detector alert. |
+| Health model | Azure Monitor health model, managed identity and scoped permissions, operation/dependency entities and signals, Standard read-availability test through Front Door. |
 | SRE Agent | Agent resource and identities only; no workload connectors or remediation. |
-
-Use `make deploy` to deploy the complete lab.
-Azure Monitor health models are [not deployed yet](docs/health-model.md).
 
 ## Services
 
@@ -173,59 +165,3 @@ validate existing tables and operate on data.
 | `CATALOG_TIMEOUT_SECONDS` | Inventory | Timeout for Catalog calls. Default: `2`. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Both | Enables OpenTelemetry export (requests, dependencies, SQL, logs) to Application Insights. |
 | `FAULT_LATENCY_MS`, `FAULT_ERROR_RATE` | Both | Adds latency or returns HTTP 500 for a fraction (`0`-`1`) of API requests. Probes are unaffected. Use these to drive health-model state changes. |
-
-## Run locally
-
-Requires Python 3.12.
-
-```bash
-cd services
-python3.12 -m venv .venv && source .venv/bin/activate
-pip install -r inventory/requirements.txt -r requirements-dev.txt
-
-# Tests
-(cd catalog && pytest) && (cd inventory && pytest)
-
-# Run both APIs against SQLite
-(cd catalog && PYTHONPATH=.. DATABASE_URL=sqlite:///./catalog.db uvicorn app.main:app --port 8081) &
-(cd inventory && PYTHONPATH=.. DATABASE_URL=sqlite:///./inventory.db CATALOG_URL=http://localhost:8081 uvicorn app.main:app --port 8082) &
-
-curl localhost:8082/stock/SKU-1001
-curl -X POST localhost:8082/stock/SKU-1001/adjustments -H 'content-type: application/json' -d '{"delta": -5, "reason": "order"}'
-```
-
-## Build the images
-
-No local Docker installation or daemon is required. After infrastructure exists,
-build both `linux/amd64` images with the same pipeline used by `make deploy`:
-
-```bash
-make images
-```
-
-The launcher uploads only committed `services/` sources to `az acr build`.
-A managed ACR Tasks pool in the VNet reaches the private registry; it scales to
-one instance for new builds and back to zero afterward. This preview feature and
-its dedicated subnet/NAT gateway preserve the developer-only public registry
-allowlist. Pool compute is billed while allocated; NAT/public-IP costs remain
-while the lab exists.
-
-Local Trivy scans pushed images directly from ACR by digest, without Docker.
-HIGH/CRITICAL findings block AKS deployment. Images that fail scanning remain in
-the private registry but are not selected for deployment; reused images are
-rescanned too. Temporary registry credentials are acquired through Azure CLI
-and are not saved to your normal Docker configuration or Git.
-
-The containers listen on port `8080` and run as a non-root user.
-
-## SQL access and initialization
-
-[`infra/sql/main.bicep`](infra/sql/main.bicep) creates an Entra-only logical server,
-one database per API, and separate user-assigned workload identities federated to
-`<service>-api` service accounts in namespace `inventory`. Workloads connect through
-a private endpoint; only the configured developer IP may use public access.
-
-The configured SQL administrator performs explicit schema/seed bootstrap.
-Deployed application identities receive data access to their own database only,
-not `db_ddladmin`. Local SQLite development retains automatic initialization.
-If the AKS OIDC issuer changes, redeploy the SQL component to update federation.

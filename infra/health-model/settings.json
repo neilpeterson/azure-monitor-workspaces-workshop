@@ -1,0 +1,12 @@
+{
+  "errorDegradedPercent": 5,
+  "errorUnhealthyPercent": 20,
+  "latencyDegradedMs": 1000,
+  "latencyUnhealthyMs": 3000,
+  "windowMinutes": 5,
+  "ingestionDelayMinutes": 2,
+  "refreshMinutes": 1,
+  "minimumSamples": 5,
+  "syntheticReadEnabled": true,
+  "syntheticLocations": ["us-tx-sn1-azr", "us-ca-sjc-azr", "emea-nl-ams-azr"]
+}

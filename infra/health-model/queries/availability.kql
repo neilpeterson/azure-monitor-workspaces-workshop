@@ -1,0 +1,7 @@
+let appId = tostring(dynamic(__APP_ID_JSON__)[0]);
+let testName = tostring(dynamic(__TEST_NAME_JSON__)[0]);
+AppAvailabilityResults
+| where TimeGenerated between (ago(__WINDOW_START__m) .. ago(__DELAY__m))
+| where _ResourceId =~ appId and Name == testName
+| summarize Observed=count(), Failed=countif(Success == false)
+| project value=__VALUE__
