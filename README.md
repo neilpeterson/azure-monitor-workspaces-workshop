@@ -7,60 +7,14 @@ A small inventory system for testing [Azure Monitor health models](https://learn
 Work from the repository root on `staging`. Complete the
 [one-time setup](docs/workshop.md#before-deploying): Azure login, required tools,
 Python dependencies, and the ignored `infra/parameters/local.bicepparam`.
-Keep an existing parameter file; only copy the example when creating a new one.
 **No local Docker is required. Azure resources incur charges.**
 
 | Command | What it does |
 | --- | --- |
-| `make plan` | Show the deployment order; creates nothing. |
 | `make check` | Compile Bicep/parameters and run local tests; creates no Azure resources. |
 | `make deploy` | Deploy the full lab: infrastructure, images, SQL bootstrap, AKS workloads, and API smoke checks. |
-| `make images` | Build both images remotely in ACR and scan them with Trivy; save digests only when both pass. |
-| `make bootstrap` | Initialize both SQL databases and grant workload-identity access using the configured SQL administrator. |
-| `make apps` | Deploy the previously scanned images and private gateway to AKS; wait for readiness. |
-| `make smoke` | Test the public API: read stock, add one unit, and remove it to restore the quantity. |
-| `make deploy sql` | Update just SQL; other components are not redeployed. |
 
-For a new lab, run `make check` followed by `make deploy`. The separate
-`images`, `bootstrap`, `apps`, and `smoke` commands are for resuming or updating
-an existing deployment; you do not need to run them again after a successful
-`make deploy`. Image builds require committed source changes.
-
-All commands use the same inherited parameter file. Select a different one with
-`PARAMS=path/to/environment.bicepparam`. Use `make what-if COMPONENT=sql` to preview
-a component update. See the [walkthrough](docs/workshop.md) for other components,
-costs, and cleanup, and [troubleshooting](docs/troubleshooting.md) for failures.
-Health models, private HTTP-to-HTTPS migration, and API caller authentication
-remain follow-ups; SRE Agent is deployed without workload integrations.
-
-### Optional public IP allocation tags
-
-Set `config.network.publicIpTag` in the ignored local parameter file to an
-approved allocation tag; an empty string (the default) disables tagging, **not
-outbound access**. Set `publicIpTagAllowedLocations` to the regions approved for
-that tag. The provided example lists `centralus`, `eastus`, and `eastus2`.
-The launcher rejects other lab regions when tagging is enabled: the public IP,
-NAT gateway/VNet, and AKS load balancer must be colocated, not independently moved.
-
-Tagging uses Azure public IP `properties.ipTags` with `ipTagType: FirstPartyUsage`,
-not ordinary resource tags or NSG allow rules. It covers the build/APIM NAT IP
-and an explicit AKS outbound IP; Azure-managed service endpoints such as Front
-Door and the AKS control plane are not customer-owned public IP resources.
-Allocation still requires subscription authorization and regional capacity.
-
-For an existing lab, preview `make what-if COMPONENT=network` and
-`make what-if COMPONENT=aks` before deployment. Enabling/changing the tag allocates
-new egress addresses and can interrupt outbound connections. Incremental deployment
-does not delete superseded public IP resources: after validating the new paths,
-review and remove only detached, lab-owned old IPs. Do not assume the old IPs have
-been retagged. Disabling tagging also changes the egress configuration.
-
-Removing the NAT/public IP without replacement breaks private ACR builds'
-downloads and APIM's external platform dependencies. Removing AKS egress also
-affects cluster operations, identity-token acquisition, and telemetry. An approved
-shared NAT/firewall and routing would be needed instead; simply deleting the IP
-is not a supported no-egress deployment mode. The private application gateway
-does not need a public IP, and Front Door/APIM remain public entry points.
+Run these in order. Image builds require committed source changes.
 
 ## Target architecture
 
