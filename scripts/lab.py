@@ -866,7 +866,7 @@ def runtime_actions(config, actions, args):
             annotate_health(config, "Application rollout completed")
         elif action == "fault":
             annotate_health(config, f"Fault configured: errorRate={args.error_rate}, latencyMs={args.latency_ms}",
-                            "stock-read" if args.service == "inventory" else "catalog-api")
+                            f"{args.service}-api")
         elif action == "reset":
             annotate_health(config, "Fault reset completed")
 

@@ -35,7 +35,8 @@ class HealthGraphTests(unittest.TestCase):
 
     def test_graph_matches_agreed_layout(self):
         self.assertEqual(self.children, {
-            "root": {"front-door", "apim", "aks", "inventory-sql", "stock-read", "stock-adjustment"},
+            "root": {"front-door", "apim", "aks", "inventory-api", "stock-read", "stock-adjustment"},
+            "inventory-api": {"inventory-sql"},
             "stock-adjustment": {"catalog-api"},
             "catalog-api": {"catalog-sql"},
         })
@@ -63,7 +64,7 @@ class HealthGraphTests(unittest.TestCase):
             ({"catalog-api": unhealthy}, degraded),
             ({"catalog-api": degraded}, healthy),
             ({"stock-adjustment": unhealthy}, degraded),
-            ({"aks": degraded}, degraded),
+            ({"inventory-api": degraded}, degraded),
             ({"aks": unhealthy}, unhealthy),
             ({"inventory-sql": unhealthy}, unhealthy),
             ({"front-door": unhealthy}, unhealthy),

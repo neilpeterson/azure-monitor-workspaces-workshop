@@ -457,7 +457,7 @@ class DeploymentTests(unittest.TestCase):
         now = datetime.now(timezone.utc).isoformat()
         entities = [{"name": name, "properties": {"provisioningState": "Succeeded", "healthState": "Healthy",
                     "signalGroups": {}}} for name in ["health-lab-test", *(item["name"] for item in graph["entities"])]]
-        counts = {"front-door": 1, "apim": 1, "aks": 1, "inventory-sql": 3,
+        counts = {"front-door": 1, "apim": 1, "inventory-api": 1, "inventory-sql": 3,
                   "stock-read": 4, "stock-adjustment": 3, "catalog-api": 3, "catalog-sql": 3}
         for entity in entities:
             name = entity["name"]

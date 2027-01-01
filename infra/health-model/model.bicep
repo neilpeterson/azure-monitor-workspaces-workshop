@@ -303,9 +303,10 @@ func sqlQuery(template string, appIdJson string, role string) string =>
 var logSignals = {
   'front-door': []
   apim: []
-  aks: [
+  aks: []
+  'inventory-api': [
     union(queryDefaults, {
-      name: 'running-inventory-pods'
+      name: 'running-pods'
       queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, inventoryServiceName)
       dataUnit: 'Count'
       evaluationRules: podRules

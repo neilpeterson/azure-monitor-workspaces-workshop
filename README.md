@@ -70,7 +70,8 @@ flowchart TB
     Root --> AFD["Front Door"]
     Root --> APIM["API Management"]
     Root --> AKS["AKS"]
-    Root --> InvDB["Inventory DB"]
+    Root --> InvAPI["Inventory API"]
+    InvAPI --> InvDB["Inventory DB"]
     Root --> Read["Read stock"]
     Root -.->|"Limited impact"| Adjust["Adjust stock"]
     Adjust --> CatAPI["Catalog API"]
@@ -83,7 +84,8 @@ the other entities show why. Only adjusting stock needs Catalog.
 
 **What drives the health states:** Read stock uses a public `GET /stock/SKU-1001`
 test plus read errors and latency. Front Door uses origin health; API Management
-uses gateway capacity; AKS uses the Inventory API's pod count; the databases use
+uses gateway capacity; AKS uses Azure Resource Health; Inventory API uses its
+running pod count; the databases use
 availability, DTU use and client failures. Adjust stock measures adjustment errors
 and latency, and Catalog API its requests, readiness and pods. Missing evidence can produce an
 **Unknown** state; it is not treated as proof of health.
