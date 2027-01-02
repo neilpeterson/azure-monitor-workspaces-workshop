@@ -28,6 +28,21 @@ def private_ip(value):
     return str(address)
 
 
+def gateway_settings(config, state):
+    source = str(ipaddress.IPv4Network(required(state["network"], "apimSubnetPrefix"), strict=True))
+    if ipaddress.ip_network(source).prefixlen < 24:
+        raise ValueError("APIM source subnet must be /24 or narrower")
+    private_ip(source.split("/")[0])
+    address = private_ip(required(config["network"], "ingressIpAddress"))
+    if ("aksSubnetPrefix" in state["network"]
+            and ipaddress.ip_address(address) not in ipaddress.ip_network(state["network"]["aksSubnetPrefix"])):
+        raise ValueError(f"{address} is outside aksSubnetPrefix")
+    return address, source, {
+        "service.beta.kubernetes.io/azure-load-balancer-internal": "true",
+        "service.beta.kubernetes.io/azure-load-balancer-ipv4": address,
+    }
+
+
 def object_(kind, name, api="v1", **fields):
     return {"apiVersion": api, "kind": kind,
             "metadata": {"name": name, "namespace": NAMESPACE, "labels": dict(OWNER)}, **fields}
@@ -54,15 +69,14 @@ def render(config, state):
         raise ValueError("Services must have separate databases")
     if required(state["images"], "catalog") == required(state["images"], "inventory"):
         raise ValueError("Catalog and Inventory must use distinct container images")
-    apim = str(ipaddress.IPv4Network(required(network, "apimSubnetPrefix"), strict=True))
-    if ipaddress.ip_network(apim).prefixlen < 24:
-        raise ValueError("APIM source subnet must be /24 or narrower")
-    private_ip(apim.split("/")[0])
-    gateway_ip = private_ip(required(config.get("network", {}), "ingressIpAddress"))
+    _, apim_source, gateway_annotations = gateway_settings(config, state)
+    public_destinations = {"cidr": "0.0.0.0/0", "except":
+                          ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
+                           "127.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32"]}
     sql_ip = private_ip(required(sql, "sqlPrivateEndpointIp"))
-    for key, address in (("aksSubnetPrefix", gateway_ip), ("privateEndpointSubnetPrefix", sql_ip)):
-        if key in network and ipaddress.ip_address(address) not in ipaddress.ip_network(network[key]):
-            raise ValueError(f"{address} is outside {key}")
+    if ("privateEndpointSubnetPrefix" in network
+            and ipaddress.ip_address(sql_ip) not in ipaddress.ip_network(network["privateEndpointSubnetPrefix"])):
+        raise ValueError(f"{sql_ip} is outside privateEndpointSubnetPrefix")
     server = required(sql, "sqlServerFqdn")
     if not re.fullmatch(r"[a-z0-9-]+\.database\.windows\.net", server):
         raise ValueError("sqlServerFqdn must be an Azure SQL hostname")
@@ -135,9 +149,7 @@ def render(config, state):
                   {"to": [{"ipBlock": {"cidr": sql_ip + "/32"}}], "ports": [{"protocol": "TCP", "port": 1433}]},
                   # Standard NetworkPolicy cannot match Entra/Monitor FQDNs.
                   # Permit public HTTPS only, excluding private, metadata and pod ranges.
-                  {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except":
-                     ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
-                      "127.0.0.0/8", "100.64.0.0/10", "168.63.129.16/32"]}}],
+                  {"to": [{"ipBlock": public_destinations}],
                    "ports": [{"protocol": "TCP", "port": 443}]}]
         if service == "inventory":
             egress.append({"to": [selector({"app": "catalog-api"})],
@@ -150,7 +162,7 @@ def render(config, state):
     service_options = {"metadata": {"annotations": {
         f"service.beta.kubernetes.io/port_80_health-probe_{key}": None
         for key in ("port", "protocol", "request-path")}},
-        "spec": {"loadBalancerSourceRanges": [apim], "externalTrafficPolicy": "Local"}}
+        "spec": {"loadBalancerSourceRanges": [apim_source], "externalTrafficPolicy": "Local"}}
     deployment_options = {"spec": {"template": {"spec": {
         "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}}}}}}
     items.append(object_("ConfigMap", "gateway-options", data={
@@ -159,8 +171,7 @@ def render(config, state):
         "gatewayClassName": "approuting-istio",
         "infrastructure": {
             "parametersRef": {"group": "", "kind": "ConfigMap", "name": "gateway-options"},
-            "annotations": {"service.beta.kubernetes.io/azure-load-balancer-internal": "true",
-                            "service.beta.kubernetes.io/azure-load-balancer-ipv4": gateway_ip}},
+            "annotations": gateway_annotations},
         "listeners": [{"name": "http", "port": 80, "protocol": "HTTP",
                        "allowedRoutes": {"namespaces": {"from": "Same"}}}]}))
     items.append(object_("HTTPRoute", "inventory", "gateway.networking.k8s.io/v1", spec={
@@ -168,7 +179,7 @@ def render(config, state):
         "rules": [{"matches": [{"path": {"type": "PathPrefix", "value": "/"}}],
                    "backendRefs": [{"name": "inventory-api", "port": 8080}]}]}))
     items.append(policy("gateway-ingress", GATEWAY_SELECTOR, ingress=[
-        {"from": [{"ipBlock": {"cidr": apim}}], "ports": [{"protocol": "TCP", "port": 80}]},
+        {"from": [{"ipBlock": {"cidr": apim_source}}], "ports": [{"protocol": "TCP", "port": 80}]},
         {"from": [{"ipBlock": {"cidr": "168.63.129.16/32"}}],
          "ports": [{"protocol": "TCP", "port": 15021}]}]))
     items.append(policy("gateway-egress", GATEWAY_SELECTOR, egress=[

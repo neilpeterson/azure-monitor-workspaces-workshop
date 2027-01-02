@@ -20,6 +20,10 @@ Build a minimal two-tier API on AKS to test [Azure Monitor health models](https:
   endpoint request and disables public APIM access before runtime deployment.
 - The internal AKS application-routing Gateway API uses HTTP for this lab.
   HTTPS is explicitly deferred. SQL connections remain encrypted.
+- The lab is private-networking only. Never convert an old public-networking
+  lab in place; the launcher refuses to deploy to one.
+- Each component is one `infra/<component>/main.bicep` taking the shared typed
+  `config` and returning one `result` object; `infra/main.bicep` composes them.
 - Deploy only a new isolated environment, never existing shared resources.
 - Use inherited Bicep parameters; keep `local.bicepparam` and `.lab/` ignored.
 - Work on feature branches and merge into `staging` for user testing, not `main`.

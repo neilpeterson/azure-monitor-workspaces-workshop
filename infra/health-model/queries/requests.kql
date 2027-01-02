@@ -2,14 +2,13 @@ let role = tostring(dynamic(__ROLE_JSON__)[0]);
 let appId = tostring(dynamic(__APP_ID_JSON__)[0]);
 let operation = "__OPERATION__";
 let samples = AppRequests
-| where TimeGenerated between (ago(7m) .. ago(2m))
+| where TimeGenerated between (ago(__WINDOW_START__m) .. ago(__DELAY__m))
 | where _ResourceId =~ appId and AppRoleName == role
 | where case(
     operation == "read", Name startswith "GET /stock",
     operation == "adjustment", Name startswith "POST /stock/" and Name endswith "/adjustments",
-    operation == "readiness", Name == "GET /readyz",
     Name !in ("GET /healthz", "GET /readyz"))
-| where operation == "readiness" or toint(ResultCode) >= 500 or toint(ResultCode) < 400;
+| where toint(ResultCode) >= 500 or toint(ResultCode) < 400;
 samples
 | summarize Observed=count(), Requests=sum(ItemCount), Failed=sumif(ItemCount, toint(ResultCode) >= 500), P95=percentile(DurationMs, 95)
 | project value=__VALUE__

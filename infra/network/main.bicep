@@ -1,19 +1,18 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-param namePrefix string
-param location string
-@allowed(['Developer', 'PremiumV2'])
-param apimSkuName string = 'Developer'
-@description('Optional FirstPartyUsage IP allocation tag, not an NSG rule or resource metadata tag.')
-param publicIpTag string = ''
-param workspaceResourceId string
-param tags object = {}
-param vnetAddressPrefix string = '10.42.0.0/16'
-param aksSubnetAddressPrefix string = '10.42.0.0/22'
-param apimSubnetAddressPrefix string = '10.42.4.0/24'
-param privateEndpointSubnetAddressPrefix string = '10.42.5.0/24'
-param buildSubnetAddressPrefix string = '10.42.6.0/24'
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 
+var namePrefix = config.deployment.namePrefix
+var location = config.deployment.location
+var tags = labTags(config)
+var aksSubnetPrefix = config.network.aksSubnetPrefix
+var apimSubnetPrefix = config.network.apimSubnetPrefix
+var privateEndpointSubnetPrefix = config.network.privateEndpointSubnetPrefix
+var buildSubnetPrefix = config.network.buildSubnetPrefix
+// Optional FirstPartyUsage IP allocation tag, not an NSG rule or resource metadata tag.
+var publicIpTag = config.network.?publicIpTag ?? ''
 var publicIpTagValue = empty(publicIpTag) || startsWith(publicIpTag, '/') ? publicIpTag : '/${publicIpTag}'
 
 // Classic Developer external VNet requirements:
@@ -22,19 +21,19 @@ var apimInboundRules = [
   { name: 'FrontDoorHttps', priority: 100, source: 'AzureFrontDoor.Backend', ports: ['443'], protocol: 'Tcp' }
   { name: 'PlatformManagement', priority: 110, source: 'ApiManagement', ports: ['3443'], protocol: 'Tcp' }
   { name: 'PlatformProbes', priority: 120, source: 'AzureLoadBalancer', ports: ['6390', '6391'], protocol: 'Tcp' }
-  { name: 'InternalCache', priority: 130, source: apimSubnetAddressPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
-  { name: 'RateLimitCounters', priority: 140, source: apimSubnetAddressPrefix, ports: ['4290'], protocol: 'Udp' }
+  { name: 'InternalCache', priority: 130, source: apimSubnetPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
+  { name: 'RateLimitCounters', priority: 140, source: apimSubnetPrefix, ports: ['4290'], protocol: 'Udp' }
 ]
 var apimOutboundRules = [
-  { name: 'PrivateGateway', priority: 100, destination: aksSubnetAddressPrefix, ports: ['80'], protocol: 'Tcp' }
+  { name: 'PrivateGateway', priority: 100, destination: aksSubnetPrefix, ports: ['80'], protocol: 'Tcp' }
   { name: 'Storage', priority: 110, destination: 'Storage', ports: ['443'], protocol: 'Tcp' }
   { name: 'PlatformSql', priority: 120, destination: 'Sql', ports: ['1433'], protocol: 'Tcp' }
   { name: 'KeyVault', priority: 130, destination: 'AzureKeyVault', ports: ['443'], protocol: 'Tcp' }
   { name: 'Entra', priority: 140, destination: 'AzureActiveDirectory', ports: ['443'], protocol: 'Tcp' }
   { name: 'Monitor', priority: 150, destination: 'AzureMonitor', ports: ['443', '1886'], protocol: 'Tcp' }
   { name: 'Dns', priority: 160, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
-  { name: 'InternalCacheOutbound', priority: 170, destination: apimSubnetAddressPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
-  { name: 'RateLimitCountersOutbound', priority: 180, destination: apimSubnetAddressPrefix, ports: ['4290'], protocol: 'Udp' }
+  { name: 'InternalCacheOutbound', priority: 170, destination: apimSubnetPrefix, ports: ['6381-6383'], protocol: 'Tcp' }
+  { name: 'RateLimitCountersOutbound', priority: 180, destination: apimSubnetPrefix, ports: ['4290'], protocol: 'Udp' }
   // NSGs cannot filter the documented certificate, Windows Update and diagnostic FQDNs.
   { name: 'PlatformHttpsAndCertificateValidation', priority: 190, destination: 'Internet', ports: ['80', '443'], protocol: 'Tcp' }
   { name: 'PlatformTime', priority: 200, destination: 'Internet', ports: ['123'], protocol: 'Udp' }
@@ -42,14 +41,14 @@ var apimOutboundRules = [
 ]
 
 var premiumApimOutboundRules = [
-  { name: 'PrivateGateway', priority: 100, destination: aksSubnetAddressPrefix, ports: ['80'], protocol: 'Tcp' }
+  { name: 'PrivateGateway', priority: 100, destination: aksSubnetPrefix, ports: ['80'], protocol: 'Tcp' }
   { name: 'KeyVault', priority: 130, destination: 'AzureKeyVault', ports: ['443'], protocol: 'Tcp' }
   { name: 'Entra', priority: 140, destination: 'AzureActiveDirectory', ports: ['443'], protocol: 'Tcp' }
   { name: 'Monitor', priority: 150, destination: 'AzureMonitor', ports: ['443'], protocol: 'Tcp' }
   { name: 'Dns', priority: 160, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
-  { name: 'InternalPlatform', priority: 170, destination: apimSubnetAddressPrefix, ports: ['*'], protocol: '*' }
+  { name: 'InternalPlatform', priority: 170, destination: apimSubnetPrefix, ports: ['*'], protocol: '*' }
 ]
-var privateApim = apimSkuName == 'PremiumV2'
+var privateApim = config.apim.skuName == 'PremiumV2'
 
 resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
   name: 'nsg-${namePrefix}-apim'
@@ -68,7 +67,7 @@ resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           sourcePortRange: '*'
           destinationPortRanges: rule.ports
           sourceAddressPrefix: rule.source
-          destinationAddressPrefix: apimSubnetAddressPrefix
+          destinationAddressPrefix: apimSubnetPrefix
         }
       }),
       privateApim ? [] : [{
@@ -95,7 +94,7 @@ resource apimNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           ...(contains(rule.ports, '*')
             ? { destinationPortRange: '*' }
             : { destinationPortRanges: rule.ports })
-          sourceAddressPrefix: apimSubnetAddressPrefix
+          sourceAddressPrefix: apimSubnetPrefix
           destinationAddressPrefix: rule.destination
         }
       }),
@@ -129,9 +128,9 @@ resource aksNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           direction: 'Inbound'
           access: 'Allow'
           protocol: 'Tcp'
-          sourceAddressPrefix: apimSubnetAddressPrefix
+          sourceAddressPrefix: apimSubnetPrefix
           sourcePortRange: '*'
-          destinationAddressPrefix: aksSubnetAddressPrefix
+          destinationAddressPrefix: aksSubnetPrefix
           destinationPortRanges: ['80', '30000-32767']
         }
       }
@@ -144,7 +143,7 @@ resource aksNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           protocol: 'Tcp'
           sourceAddressPrefix: 'AzureLoadBalancer'
           sourcePortRange: '*'
-          destinationAddressPrefix: aksSubnetAddressPrefix
+          destinationAddressPrefix: aksSubnetPrefix
           destinationPortRanges: ['80', '15021', '30000-32767']
         }
       }
@@ -158,7 +157,7 @@ resource aksNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           protocol: 'Tcp'
           sourceAddressPrefix: '*'
           sourcePortRange: '*'
-          destinationAddressPrefix: aksSubnetAddressPrefix
+          destinationAddressPrefix: aksSubnetPrefix
           destinationPortRanges: ['80', '30000-32767']
         }
       }
@@ -189,7 +188,7 @@ resource buildNat 'Microsoft.Network/natGateways@2025-05-01' = {
 }
 
 var buildOutboundRules = [
-  { name: 'PrivateRegistry', priority: 100, destination: privateEndpointSubnetAddressPrefix, ports: ['443'], protocol: 'Tcp' }
+  { name: 'PrivateRegistry', priority: 100, destination: privateEndpointSubnetPrefix, ports: ['443'], protocol: 'Tcp' }
   { name: 'Dns', priority: 110, destination: '168.63.129.16', ports: ['53'], protocol: '*' }
   // Package feeds, base images, and ACR Tasks service dependencies use public HTTPS.
   { name: 'BuildDependencies', priority: 120, destination: 'Internet', ports: ['80', '443'], protocol: 'Tcp' }
@@ -224,7 +223,7 @@ resource buildNsg 'Microsoft.Network/networkSecurityGroups@2025-05-01' = {
           protocol: rule.protocol
           sourcePortRange: '*'
           destinationPortRanges: rule.ports
-          sourceAddressPrefix: buildSubnetAddressPrefix
+          sourceAddressPrefix: buildSubnetPrefix
           destinationAddressPrefix: rule.destination
         }
       }),
@@ -251,13 +250,13 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
   tags: tags
   properties: {
     addressSpace: {
-      addressPrefixes: [vnetAddressPrefix]
+      addressPrefixes: [config.network.vnetAddressPrefix]
     }
     subnets: [
       {
         name: 'aks'
         properties: {
-          addressPrefix: aksSubnetAddressPrefix
+          addressPrefix: aksSubnetPrefix
           networkSecurityGroup: { id: aksNsg.id }
           defaultOutboundAccess: false
         }
@@ -265,7 +264,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
       {
         name: 'apim'
         properties: {
-          addressPrefix: apimSubnetAddressPrefix
+          addressPrefix: apimSubnetPrefix
           networkSecurityGroup: { id: apimNsg.id }
           defaultOutboundAccess: false
           natGateway: { id: buildNat.id }
@@ -279,7 +278,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
       {
         name: 'acr-build'
         properties: {
-          addressPrefix: buildSubnetAddressPrefix
+          addressPrefix: buildSubnetPrefix
           networkSecurityGroup: { id: buildNsg.id }
           natGateway: { id: buildNat.id }
           defaultOutboundAccess: false
@@ -288,7 +287,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2025-05-01' = {
       {
         name: 'private-endpoints'
         properties: {
-          addressPrefix: privateEndpointSubnetAddressPrefix
+          addressPrefix: privateEndpointSubnetPrefix
           privateEndpointNetworkPolicies: 'Disabled'
           defaultOutboundAccess: false
         }
@@ -320,19 +319,21 @@ resource vnetDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-previ
   name: 'workspace'
   scope: vnet
   properties: {
-    workspaceId: workspaceResourceId
+    workspaceId: dependencies.monitoring.workspaceResourceId
     logs: [{ categoryGroup: 'allLogs', enabled: true }]
     metrics: [{ category: 'AllMetrics', enabled: true }]
   }
 }
 
-output virtualNetworkResourceId string = vnet.id
-output aksSubnetResourceId string = '${vnet.id}/subnets/aks'
-output apimSubnetResourceId string = '${vnet.id}/subnets/apim'
-output privateEndpointSubnetResourceId string = '${vnet.id}/subnets/private-endpoints'
-output buildSubnetResourceId string = '${vnet.id}/subnets/acr-build'
-output sqlPrivateDnsZoneResourceId string = privateDnsZones[0].id
-output acrPrivateDnsZoneResourceId string = privateDnsZones[1].id
-output aksSubnetPrefix string = aksSubnetAddressPrefix
-output apimSubnetPrefix string = apimSubnetAddressPrefix
-output privateEndpointSubnetPrefix string = privateEndpointSubnetAddressPrefix
+output result object = {
+  apimSkuName: config.apim.skuName
+  aksSubnetId: '${vnet.id}/subnets/aks'
+  apimSubnetId: '${vnet.id}/subnets/apim'
+  privateEndpointSubnetId: '${vnet.id}/subnets/private-endpoints'
+  buildSubnetId: '${vnet.id}/subnets/acr-build'
+  sqlPrivateDnsZoneResourceId: privateDnsZones[0].id
+  acrPrivateDnsZoneResourceId: privateDnsZones[1].id
+  aksSubnetPrefix: aksSubnetPrefix
+  apimSubnetPrefix: apimSubnetPrefix
+  privateEndpointSubnetPrefix: privateEndpointSubnetPrefix
+}

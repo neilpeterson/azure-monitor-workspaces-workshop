@@ -38,8 +38,9 @@ not live Azure acceptance. Unchecked live checks are intentionally still open.
   prerequisites, not simulated results.
 - Complete organizational control applicability remains unverified; see
   [docs/controls.md](docs/controls.md). No SFI certification is claimed.
-- Health-model code is included as an explicit opt-in follow-on; it is excluded
-  from initial `make deploy`. HTTPS and API caller authentication remain deferred.
+- Full `make deploy` includes the health model after application smoke checks.
+  Component-only deployment remains available. HTTPS and API caller
+  authentication remain deferred.
 
 ### Initial live deployment evidence (2026-12-31)
 
@@ -138,7 +139,7 @@ recommendations are not approval to change the architecture.
 | D4 | ACCEPTED: compliance scope | Read the full applicable SFI/S360 control catalog through authorized Agency/EngHub tools and review Bicep against it. No live S360 posture queries, continuous checking, or compliance-scanner integration. Record source-level coverage, gaps, and exceptions; do not claim runtime certification. |
 | D5 | ACCEPTED: development access | Deploy from the development system with its explicit public IP allowlisted where needed. Internal CI/build agents and their network setup are out of scope. See D9 for consequences. |
 | D6 | ACCEPTED: identity/domain scope | No custom domain, client certificates, or user-managed certificates. Infrastructure and workload access retain Entra identities. API caller authentication is deferred by D15. See D10-D11. |
-| D7 | ACCEPTED: delivery sequence | First get the app running end to end with basic telemetry. Keep health-model tasks, but implement them only after that milestone is reviewed. |
+| D7 | UPDATED: integrated delivery sequence | Full `make deploy` deploys the app and verifies smoke checks before deploying the health model and read-availability test. Keep component-only model deployment and separate live health-state exercises. |
 | D8 | RESOLVED: Make interface | Prefer `make deploy` and `make deploy-<component>`, with `PARAMS=infra/parameters/local.bicepparam`. Also support the originally requested `make deploy sql` shorthand with explicit goal dispatch. |
 
 ### Additional decisions and remaining review
@@ -148,8 +149,8 @@ recommendations are not approval to change the architecture.
 | D9 | ACCEPTED: development-IP access | Private workload access, with public AKS API/SQL/ACR endpoints restricted to the developer `/32` where needed for administration/bootstrap/push. Only the Developer option retains a public APIM origin; Premium v2 uses Private Link. Record conflicts with private-only controls rather than labeling exceptions compliant. No internal agent work is added. |
 | D10 | ACCEPTED FOR NOW: private HTTP Gateway API ingress | Use AKS application-routing Gateway API (`approuting-istio`) with an internal load balancer, an HTTP port 80 listener, and an `HTTPRoute` to Inventory. APIM -> gateway -> application traffic is unencrypted; record the lab exception in the control review. Client -> AFD -> APIM remains HTTPS. Investigate HTTPS separately in the TODO / follow-up section. |
 | D11 | SUPERSEDED FOR NOW by D15: personal tokens | Original design used interactive delegated Entra OAuth tokens validated by APIM. Caller authentication is now deferred; revisit the approach in the authentication follow-up. Never store tokens in parameters, source, outputs, or logs. |
-| D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by deployment wrappers. Share the same environment file for full and component deployments; wrappers map only relevant fields to focused resource modules. |
-| D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, deferred health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
+| D12 | ACCEPTED: shared parameter contract | Use Bicep `extends` with one typed `config` object accepted by every component template. Share the same environment file for full and component deployments; each template reads only the fields it needs. |
+| D13 | ACCEPTED: README diagram | Include a simple complete architecture diagram showing the request path, private gateway, both APIs/databases, ACR, monitoring, health model, and deployment-only SRE Agent. Distinguish target architecture from resources already implemented. |
 | D14 | ACCEPTED: SRE Agent deployment only | Add Azure SRE Agent as an independently deployable infrastructure component and part of full deployment. Provision required identities/diagnostics and operator access only; no custom agent logic, connectors, incident triggers, runbooks, or remediation permissions. |
 | D15 | ACCEPTED FOR NOW: anonymous API callers | Remove API caller authentication and app-registration/token requirements for the initial lab. Public AFD allows anonymous stock reads and adjustments. Keep AFD-only NSG/FDID origin restrictions, WAF, shared per-API rate limiting, and all infrastructure/workload Entra controls. Use disposable data only and restore authentication before non-lab use or sensitive data. |
 | D16 | ACCEPTED: remote image builds | Use `az acr build`; no Docker on the developer laptop. A VNet-connected managed ACR Tasks pool preserves the private registry and developer-only public allowlist. Local Trivy scans pushed digests before deployment. Pool preview availability/quota and pool/NAT costs require live verification. Internal CI remains out of scope. |
@@ -220,7 +221,8 @@ infra/
     base.bicepparam       # Tracked placeholders/shared defaults, using none
     local.bicepparam      # Ignored local overrides, extends base
     .generated/          # Ignored template-bound leaf parameter files/output
-  deployments/   # Full/component wrappers sharing the typed config contract
+  config.bicep   # Shared typed config contract and ownership tags
+  main.bicep     # Composes every component for a full what-if
   network/       # VNet, subnets, NSGs, private DNS, explicit developer IP rules
   sql/           # SQL databases, identities, private endpoint, bootstrap
   aks/           # Cluster, identity, registry access, private connectivity
@@ -229,7 +231,7 @@ infra/
   acr/           # Registry, private endpoint, access configuration
   monitoring/    # Workspaces, Application Insights, diagnostics
   sre-agent/     # Azure SRE Agent resource/identities only; no agent logic
-  health-model/  # Deferred until app milestone: entities, signals, rollup
+  health-model/  # Deployed after app smoke checks: entities, signals, rollup
 k8s/             # Namespace, service accounts, deployments, services, policies
 scripts/         # Deployment orchestration, checks, image build, smoke/load tests
 docs/            # Workshop steps, architecture, troubleshooting, public-safe evidence
@@ -253,20 +255,20 @@ version as part of toolchain preflight; do not assume its bundled Bicep is curre
 ```text
 base.bicepparam                    using none; shared config/placeholders
   -> local.bicepparam              using none; local environment overrides
-      -> .generated/main.bicepparam      using ../../deployments/main.bicep
-      -> .generated/sql.bicepparam       using ../../deployments/sql.bicep
-      -> .generated/aks.bicepparam       using ../../deployments/aks.bicep
+      -> .generated/main.bicepparam      using ../../main.bicep
+      -> .generated/sql.bicepparam       using ../../sql/main.bicep
+      -> .generated/aks.bicepparam       using ../../aks/main.bicep
       -> other component leaves
 ```
 
 - The root and intermediate files use `using none`. A small generated leaf uses
   a literal `extends` path to the selected environment file and a literal `using`
-  path to its deployment wrapper. No expression-based/dynamic `extends` is assumed.
+  path to its component template. No expression-based/dynamic `extends` is assumed.
 - Generate only binding files, not copied configuration values. Full and component
   commands select the same `PARAMS` source; fresh-clone checks can use the tracked
   placeholder source without requiring someone's ignored lab file.
-- All wrappers accept a common typed `config` parameter, using a shared exported
-  type. Keep resource modules narrowly parameterized; wrappers perform the mapping.
+- All component templates accept a common typed `config` parameter, using a shared
+  exported type, and read it directly. There is no separate wrapper layer.
   Subscription/tenant/resource-group selection is also consumed by the launcher,
   because a parameter value alone does not select an Azure CLI deployment scope.
 - Inheritance does **not** filter unrelated parameters. A final parameter file
@@ -288,7 +290,7 @@ base.bicepparam                    using none; shared config/placeholders
   secrets, or certificates even in the ignored parameter file.
 
 The shared/environment files remain unbound configuration layers. Implemented
-typed wrappers and generated leaves bind them to deployment templates. Placeholder
+generated leaves bind them to typed component templates. Placeholder
 values are rejected by deployment preflight; the tracked example is not a live
 environment.
 
@@ -523,7 +525,7 @@ the running app.
 without configured workload integrations or custom agent behavior. Provisioning
 does not claim the agent can diagnose or remediate the workshop.
 
-### 7C. Health model backlog (after Milestone A review)
+### 7C. Health model deployment and live validation
 
 - [ ] Confirm health-model availability, permissions, supported deployment APIs,
   and chosen signal costs only when beginning this follow-on phase.
@@ -535,6 +537,20 @@ does not claim the agent can diagnose or remediate the workshop.
   recovery criteria, and expected propagation delay.
 - [x] Implement the health model using supported IaC/CLI interfaces; document any
   unavoidable manual steps rather than claiming unsupported automation.
+- [x] Add shared signal-threshold/window/sample settings, provider/region/API
+  preflight, and a read-only `make health-check` that rejects missing/stale evidence.
+- [x] Add a Standard availability test through Front Door with
+  read-operation-only error and missing-result signals; explicitly disable an
+  existing test when configured off.
+- [x] Add bounded duration/interval options to `make traffic` and best-effort
+  model annotations for deployment, application rollout, faults and reset.
+- [ ] Live-validate all KQL selectors and model-identity access, synthetic result
+  ingestion with Entra-only Application Insights, baseline, Catalog partial
+  failure, shared-dependency failure, missing data, and recovery.
+- [ ] Add per-operation health objectives after agreeing the lab's availability
+  targets; do not rely on root-only objectives to represent adjustment downtime.
+- [ ] If approved, add a continuous adjustment-test runner with a dedicated test
+  SKU, safe compensation, freshness evidence, bounded retries and cleanup.
 - [ ] Add narrowly scoped health-state alerts/action groups if approved, with
   notifications disabled or routed safely during workshop failure exercises.
 
@@ -561,8 +577,9 @@ Milestone A.
   paths, nested overrides, missing dependencies, and rejection of placeholders.
 - [x] Sequence deployments, image publication, schema bootstrap, manifests,
   API import, AFD profile-ID policy wiring, NSG restrictions, and SRE Agent
-  provisioning correctly. Keep health-model deployment an explicit later target;
-  initial `make deploy` stops at the running-app milestone.
+  provisioning correctly. Include the health model after successful application
+  smoke checks in `make deploy`, retain its component-only target, and include it
+  in full preflight and composed what-if.
 - [x] Add bounded waits/retries for Azure provisioning, RBAC propagation, image
   availability, pod rollout, and telemetry ingestion; preserve actionable errors.
 - [x] Add validation/what-if, smoke-test, traffic/fault-reset, and guarded cleanup
@@ -597,7 +614,7 @@ unreviewable controls, unresolved findings, and lab exceptions are explicit.
 
 - [x] Keep the README's simple Mermaid architecture diagram current with the
   implemented topology. Include protocol/security boundaries, both SQL databases,
-  image distribution, monitoring, deferred health model, and the separate
+  image distribution, monitoring, health model, and the separate
   deployment-only SRE Agent. Do not imply SRE integrations already exist.
 - [x] Document prerequisites, architecture, expected costs/deployment times,
   permissions, configuration, full deployment, and each component command.
@@ -641,8 +658,8 @@ Parameter inheritance / source-control review / preflight / resource group
   -> Final diagnostics + functional checks + source-level control review
   -> Azure SRE Agent resource-only provisioning (no workload/logging connectors)
   -> Running app + app-level recovery/cleanup walkthrough (Milestone A)
-  -> Review before continuing
-  -> Health model + model-state exercises (Milestone B)
+  -> Health model + live tests (included in make deploy)
+  -> Sustained traffic + model-state exercises (Milestone B)
 ```
 
 Split resources from later wiring when necessary to avoid circular dependencies,
@@ -671,7 +688,7 @@ existing prerequisites, not pretending it has no dependencies.
   public-access/transport exceptions are recorded without claiming live compliance.
 - [ ] No custom domains/certificates or internal build-agent work were introduced.
 - [ ] README has a simple complete diagram that matches implementation, labels
-  private HTTP clearly, and distinguishes the deferred health model.
+  private HTTP clearly, and includes the health model.
 - [ ] SRE Agent supports full and component deployment with only required
   infrastructure/identities; no custom logic, connectors, triggers, or remediation.
 - [ ] Application workshop instructions, cost guidance, and safe cleanup have
@@ -679,7 +696,7 @@ existing prerequisites, not pretending it has no dependencies.
 
 ### Milestone B: health-model workshop
 
-- [ ] After Milestone A review, deploy the health model and demonstrate healthy,
+- [ ] Verify integrated health-model deployment and demonstrate healthy,
   degraded, unhealthy, and recovered behavior appropriate to each operation.
 - [ ] Complete model exercises, signal/rollup documentation, and model cleanup.
 

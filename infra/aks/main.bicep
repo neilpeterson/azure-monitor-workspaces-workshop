@@ -1,44 +1,17 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-param name string
-param location string
-@description('Optional FirstPartyUsage allocation tag. Uses an explicit outbound IP when set.')
-param publicIpTag string = ''
-param aksSubnetResourceId string
-param acrResourceId string
-@description('Single developer public IPv4 address without CIDR suffix. The launcher must validate it.')
-@minLength(7)
-@maxLength(15)
-param developerIpAddress string
-param operatorPrincipalId string
-@allowed(['User', 'Group', 'ServicePrincipal'])
-param operatorPrincipalType string = 'User'
-param workspaceResourceId string
-@description('Log Analytics region; the Container Insights DCR must be colocated with its workspace.')
-param workspaceLocation string = location
-@description('Region-supported Kubernetes minor/patch selected explicitly by the operator.')
-@minLength(4)
-param kubernetesVersion string
-param tags object = {}
-param nodeVmSize string = 'Standard_D4s_v5'
-@minValue(2)
-@maxValue(10)
-param nodeCount int = 2
-param podCidr string = '10.44.0.0/16'
-param serviceCidr string = '10.43.0.0/16'
-param dnsServiceIp string = '10.43.0.10'
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 
+var name = 'aks-${config.deployment.namePrefix}'
+var location = config.deployment.location
+var tags = labTags(config)
+var workspaceResourceId = dependencies.monitoring.workspaceResourceId
+var operatorPrincipalId = config.aks.adminGroupObjectIds[0]
+// Optional FirstPartyUsage IP allocation tag, not an NSG rule or resource metadata tag.
+var publicIpTag = config.network.?publicIpTag ?? ''
 var publicIpTagValue = empty(publicIpTag) || startsWith(publicIpTag, '/') ? publicIpTag : '/${publicIpTag}'
-
-resource subnet 'Microsoft.Network/virtualNetworks/subnets@2025-05-01' existing = {
-  name: '${split(aksSubnetResourceId, '/')[8]}/${split(aksSubnetResourceId, '/')[10]}'
-  scope: resourceGroup(split(aksSubnetResourceId, '/')[2], split(aksSubnetResourceId, '/')[4])
-}
-
-resource registry 'Microsoft.ContainerRegistry/registries@2025-11-01' existing = {
-  name: last(split(acrResourceId, '/'))
-  scope: resourceGroup(split(acrResourceId, '/')[2], split(acrResourceId, '/')[4])
-}
 
 resource controlPlaneIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2024-11-30' = {
   name: 'id-${name}-control-plane'
@@ -73,12 +46,12 @@ resource outboundIpAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' =
   }
 }
 
+// The next two are modules because their role-assignment names use a principal ID known only after the identities exist.
 module subnetAccess './subnet-access.bicep' = {
   name: '${name}-subnet-access'
-  scope: resourceGroup(split(aksSubnetResourceId, '/')[2], split(aksSubnetResourceId, '/')[4])
   params: {
-    virtualNetworkName: split(aksSubnetResourceId, '/')[8]
-    subnetName: split(aksSubnetResourceId, '/')[10]
+    virtualNetworkName: split(dependencies.network.aksSubnetId, '/')[8]
+    subnetName: split(dependencies.network.aksSubnetId, '/')[10]
     principalId: controlPlaneIdentity.properties.principalId
   }
 }
@@ -95,9 +68,8 @@ resource kubeletIdentityAccess 'Microsoft.Authorization/roleAssignments@2022-04-
 
 module registryPull './registry-access.bicep' = {
   name: '${name}-registry-access'
-  scope: resourceGroup(split(acrResourceId, '/')[2], split(acrResourceId, '/')[4])
   params: {
-    registryName: registry.name
+    registryName: dependencies.acr.registryName
     principalId: kubeletIdentity.properties.principalId
   }
 }
@@ -112,7 +84,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
     userAssignedIdentities: { '${controlPlaneIdentity.id}': {} }
   }
   properties: {
-    kubernetesVersion: kubernetesVersion
+    kubernetesVersion: config.aks.kubernetesVersion
     nodeResourceGroup: 'rg-${name}-nodes'
     dnsPrefix: name
     enableRBAC: true
@@ -124,7 +96,7 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
     }
     apiServerAccessProfile: {
       enablePrivateCluster: false
-      authorizedIPRanges: ['${developerIpAddress}/32']
+      authorizedIPRanges: [config.developerAccess.publicIpv4Cidr]
     }
     oidcIssuerProfile: { enabled: true }
     securityProfile: { workloadIdentity: { enabled: true } }
@@ -139,14 +111,14 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       name: 'system'
       mode: 'System'
       type: 'VirtualMachineScaleSets'
-      count: nodeCount
-      vmSize: nodeVmSize
+      count: config.aks.nodeCount
+      vmSize: config.aks.nodeVmSize
       osType: 'Linux'
       osSKU: 'AzureLinux'
       osDiskType: 'Managed'
       osDiskSizeGB: 64
       maxPods: 60
-      vnetSubnetID: subnet.id
+      vnetSubnetID: dependencies.network.aksSubnetId
       enableNodePublicIP: false
       upgradeSettings: { maxSurge: '1' }
     }]
@@ -155,9 +127,9 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2026-02-01' = {
       networkPluginMode: 'overlay'
       networkDataplane: 'cilium'
       networkPolicy: 'cilium'
-      podCidr: podCidr
-      serviceCidr: serviceCidr
-      dnsServiceIP: dnsServiceIp
+      podCidr: config.network.podCidr
+      serviceCidr: config.network.serviceCidr
+      dnsServiceIP: config.network.dnsServiceIp
       loadBalancerSku: 'standard'
       outboundType: 'loadBalancer'
       loadBalancerProfile: empty(publicIpTag)
@@ -196,7 +168,7 @@ resource operatorAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: cluster
   properties: {
     principalId: operatorPrincipalId
-    principalType: operatorPrincipalType
+    principalType: 'Group'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b1ff04bb-8a4e-4dc4-8eb5-8693973ce19b')
   }
 }
@@ -206,7 +178,7 @@ resource operatorCredentials 'Microsoft.Authorization/roleAssignments@2022-04-01
   scope: cluster
   properties: {
     principalId: operatorPrincipalId
-    principalType: operatorPrincipalType
+    principalType: 'Group'
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4abbcc35-e782-43d8-92c5-2d3f1bd2253f')
   }
 }
@@ -238,7 +210,8 @@ var containerInsightsStreams = [
 
 resource containerInsights 'Microsoft.Insights/dataCollectionRules@2023-03-11' = {
   name: 'dcr-${name}-containers'
-  location: workspaceLocation
+  // The Container Insights DCR must be colocated with its workspace.
+  location: dependencies.monitoring.location
   tags: tags
   kind: 'Linux'
   properties: {
@@ -269,10 +242,9 @@ resource containerInsightsAssociation 'Microsoft.Insights/dataCollectionRuleAsso
   properties: { dataCollectionRuleId: containerInsights.id }
 }
 
-output resourceId string = cluster.id
-output name string = cluster.name
-output oidcIssuerUrl string = cluster.properties.oidcIssuerProfile.issuerURL
-output kubeletPrincipalId string = kubeletIdentity.properties.principalId
-output controlPlanePrincipalId string = controlPlaneIdentity.properties.principalId
-output nodeResourceGroup string = cluster.properties.nodeResourceGroup
-output gatewayClassName string = 'approuting-istio'
+output result object = {
+  clusterName: cluster.name
+  resourceId: cluster.id
+  oidcIssuerUrl: cluster.properties.oidcIssuerProfile.issuerURL
+  gatewayClassName: 'approuting-istio'
+}

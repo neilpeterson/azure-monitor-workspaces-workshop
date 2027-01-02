@@ -1,27 +1,20 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-param profileName string
-param endpointName string
-param wafPolicyName string
-@description('Derive from the APIM resource name: <name>.azure-api.net. Do not reference APIM outputs, which would introduce a dependency cycle.')
-param apimHostname string
-@description('Premium v2 origin/route are deployed after APIM exists, to avoid a profile-ID dependency cycle.')
-param usePrivateLink bool = false
-param workspaceResourceId string
-param environment string
-@description('Caller ownership tags, merged over component defaults.')
-param tags object = {}
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 
-var resourceTags = union({
-  workshop: 'aks-api-health-model'
-  environment: environment
-  component: 'afd'
-}, tags)
+var tags = union({ component: 'afd' }, labTags(config))
+// Premium v2 origin/route are deployed with APIM, because Private Link needs the APIM resource ID.
+var usePrivateLink = config.apim.skuName == 'PremiumV2'
+// Derived, not read from APIM outputs: APIM already depends on this profile's Front Door ID.
+var apimName = 'apim-${config.deployment.namePrefix}-${uniqueString(resourceGroup().id)}${usePrivateLink ? '-v2' : ''}'
+var apimHostname = '${apimName}.azure-api.net'
 
 resource profile 'Microsoft.Cdn/profiles@2024-09-01' = {
-  name: profileName
+  name: 'afd-${config.deployment.namePrefix}'
   location: 'global'
-  tags: resourceTags
+  tags: tags
   sku: {
     name: 'Premium_AzureFrontDoor'
   }
@@ -32,9 +25,9 @@ resource profile 'Microsoft.Cdn/profiles@2024-09-01' = {
 
 resource endpoint 'Microsoft.Cdn/profiles/afdEndpoints@2024-09-01' = {
   parent: profile
-  name: endpointName
+  name: 'afd-${config.deployment.namePrefix}-${uniqueString(resourceGroup().id)}'
   location: 'global'
-  tags: resourceTags
+  tags: tags
   properties: {
     enabledState: 'Enabled'
   }
@@ -100,9 +93,9 @@ resource route 'Microsoft.Cdn/profiles/afdEndpoints/routes@2024-09-01' = if (!us
 }
 
 resource waf 'Microsoft.Network/frontDoorWebApplicationFirewallPolicies@2024-02-01' = {
-  name: wafPolicyName
+  name: 'waf${replace(config.deployment.namePrefix, '-', '')}'
   location: 'global'
-  tags: resourceTags
+  tags: tags
   sku: {
     name: 'Premium_AzureFrontDoor'
   }
@@ -158,7 +151,7 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   scope: profile
   name: 'workspace'
   properties: {
-    workspaceId: workspaceResourceId
+    workspaceId: dependencies.monitoring.workspaceResourceId
     logs: [
       {
         category: 'FrontDoorAccessLog'
@@ -182,7 +175,12 @@ resource diagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' 
   }
 }
 
-output profileResourceId string = profile.id
-output frontDoorId string = profile.properties.frontDoorId
-output endpointHostname string = endpoint.properties.hostName
-output endpointUrl string = 'https://${endpoint.properties.hostName}'
+output result object = {
+  apimSkuName: config.apim.skuName
+  apimResourceId: resourceId('Microsoft.ApiManagement/service', apimName)
+  endpointName: endpoint.name
+  profileName: profile.name
+  profileResourceId: profile.id
+  frontDoorId: profile.properties.frontDoorId
+  endpointUrl: 'https://${endpoint.properties.hostName}'
+}

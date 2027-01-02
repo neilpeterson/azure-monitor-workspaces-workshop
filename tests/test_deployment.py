@@ -1,4 +1,6 @@
 import importlib.util
+import copy
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import tempfile
@@ -40,6 +42,32 @@ def configuration():
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_old_public_labs_cannot_be_deployed_but_can_be_exercised_and_destroyed(self):
+        config = configuration()
+        config["network"]["privateNetworkingEnabled"] = False
+        for component in ("all", *lab.COMPONENTS):
+            with self.subTest(component=component), self.assertRaisesRegex(lab.LabError, "no longer supported"):
+                lab.validate_config(config, component)
+        lab.validate_config(config, "context")
+        tags = {"workshop": lab.OWNER_TAG, "environment": "test", "networking": "public"}
+        with patch.object(lab, "az_json", side_effect=[True, {"tags": tags}] * 2):
+            lab.check_group(config)
+            with self.assertRaisesRegex(lab.LabError, "new resource group"):
+                lab.check_group(configuration(), create=True)
+
+    def test_dependencies_are_omitted_when_a_component_has_none(self):
+        seen = []
+
+        def azure_call(*args):
+            if args[:2] == ("bicep", "build-params"):
+                return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
+            seen.append(json.loads(Path(args[args.index("--parameters") + 1][1:]).read_text())["parameters"])
+            return "{}"
+
+        with patch.object(lab, "parameter_binding", return_value=Path("monitoring.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
+            lab.deploy_component(configuration(), "lab.bicepparam", "monitoring")
+        self.assertEqual(seen, [{}])
+
     def private_link_fixture(self):
         config = configuration()
         config["apim"]["skuName"] = "PremiumV2"
@@ -309,6 +337,38 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual(lab.main(["deploy", "--component", "health-model"]), 1)
             account.assert_not_called()
 
+    def test_full_deployment_runs_health_model_only_after_successful_runtime(self):
+        for runtime_fails in (False, True):
+            events = []
+            def deploy(config, params, component, **kwargs):
+                events.append(component)
+            def runtime(config, actions, args):
+                events.extend(actions)
+                if runtime_fails:
+                    raise lab.LabError("Smoke failed")
+            with self.subTest(runtime_fails=runtime_fails), patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "runtime_preflight"), patch.object(lab, "check_account"), patch.object(lab, "check_providers") as providers, patch.object(lab, "check_group"), patch.object(lab, "deploy_component", side_effect=deploy), patch.object(lab, "runtime_actions", side_effect=runtime):
+                self.assertEqual(lab.main(["deploy"]), 1 if runtime_fails else 0)
+                providers.assert_called_once_with(configuration(), "all")
+            expected = [name for name in lab.COMPONENTS if name != "health-model"]
+            expected += ["images", "bootstrap", "apps", "smoke"]
+            if not runtime_fails:
+                expected.append("health-model")
+            self.assertEqual(events, expected)
+
+    def test_full_deployment_validates_health_configuration_before_azure_access(self):
+        config = configuration()
+        config["healthModel"]["location"] = "<HEALTH_MODEL_REGION>"
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=config), patch.object(lab, "check_account") as account:
+            self.assertEqual(lab.main(["deploy"]), 1)
+            account.assert_not_called()
+
+    def test_full_what_if_uses_composed_template_without_running_application(self):
+        with patch.object(lab, "bicep_preflight"), patch.object(lab, "load_config", return_value=configuration()), patch.object(lab, "check_account"), patch.object(lab, "check_providers"), patch.object(lab, "check_group"), patch.object(lab, "deploy_component") as deploy, patch.object(lab, "runtime_actions") as runtime:
+            self.assertEqual(lab.main(["what-if"]), 0)
+            self.assertEqual(deploy.call_args.args[2], "main")
+            self.assertTrue(deploy.call_args.kwargs["what_if"])
+            runtime.assert_not_called()
+
     def test_supported_bicep_version(self):
         lab.require_version("Bicep CLI version 0.49.2 (hash)", (0, 44, 1), "Bicep")
         with self.assertRaises(lab.LabError):
@@ -345,20 +405,123 @@ class DeploymentTests(unittest.TestCase):
                 self.assertIn("--execute", arguments)
                 self.assertIn("https://lab.example.test", arguments)
 
-    def test_health_opt_in_reaches_template(self):
-        assignments = {}
-
+    def test_health_model_deploy_reports_but_what_if_does_not(self):
         def azure_call(*args):
             if args[:2] == ("bicep", "build-params"):
                 return json.dumps({"parametersJson": '{"parameters": {}}', "templateJson": "{}"})
-            for arg in args:
-                if isinstance(arg, str) and arg.startswith("@"):
-                    assignments.update(json.loads(Path(arg[1:]).read_text())["parameters"])
             return "{}"
 
-        with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call):
+        with patch.object(lab, "dependencies", return_value={}), patch.object(lab, "parameter_binding", return_value=Path("health-model.bicepparam")), patch.object(lab, "az", side_effect=azure_call), patch.object(lab, "health_report") as report, patch.object(lab, "annotate_health") as annotate:
             lab.deploy_component(configuration(), "lab.bicepparam", "health-model")
-        self.assertEqual(assignments["enableHealthModel"], {"value": True})
+            report.assert_called_once_with(configuration())
+            annotate.assert_called_once()
+            report.reset_mock()
+            annotate.reset_mock()
+            lab.deploy_component(configuration(), "lab.bicepparam", "health-model", what_if=True)
+            report.assert_not_called()
+            annotate.assert_not_called()
+
+    def test_health_settings_reject_bad_thresholds_and_preserve_defaults(self):
+        config = configuration()
+        config["healthModel"]["settings"] = {"windowMinutes": 15, "errorUnhealthyPercent": 30}
+        settings = lab.health_settings(config)
+        self.assertEqual(settings["windowMinutes"], 15)
+        self.assertEqual(settings["errorDegradedPercent"], 5)
+        for override in ({"errorUnhealthyPercent": 5}, {"refreshMinutes": 2},
+                         {"windowMinutes": 1}, {"minimumSamples": 0},
+                         {"capacityDegradedPercent": 100}, {"dtuDegradedPercent": 0},
+                         {"minimumRunningPods": 1},
+                         {"syntheticTestsEnabled": "false"}, {"syntheticLocations": []},
+                         {"syntheticLocations": ["<LOCATION>"]}, {"unknown": 1},
+                         {"ingestionDelayMinutes": True}):
+            with self.subTest(override=override):
+                config["healthModel"]["settings"] = override
+                with self.assertRaises(lab.LabError):
+                    lab.validate_config(config, "health-model")
+
+    def test_health_provider_checks_api_and_region(self):
+        provider = {"registrationState": "Registered", "resourceTypes": [{
+            "resourceType": "healthmodels", "locations": ["East US 2"], "apiVersions": ["2026-11-01"],
+        }]}
+        with patch.object(lab, "az_json", return_value=provider):
+            lab.check_providers(configuration(), "health-model")
+            provider["resourceTypes"][0]["apiVersions"] = ["2026-05-01-preview"]
+            with self.assertRaisesRegex(lab.LabError, "API"):
+                lab.check_providers(configuration(), "health-model")
+            provider["resourceTypes"][0]["locations"] = ["Sweden Central"]
+            with self.assertRaisesRegex(lab.LabError, "location"):
+                lab.check_providers(configuration(), "health-model")
+
+    def health_entities(self):
+        graph = json.loads((ROOT / "infra/health-model/model.json").read_text())
+        now = datetime.now(timezone.utc).isoformat()
+        entities = [{"name": name, "properties": {"provisioningState": "Succeeded", "healthState": "Healthy",
+                    "signalGroups": {}}} for name in ["health-lab-test", *(item["name"] for item in graph["entities"])]]
+        counts = {"front-door": 1, "apim": 1, "inventory-api": 1, "inventory-sql": 2,
+                  "stock-read": 3, "stock-adjustment": 3, "catalog-api": 2, "catalog-sql": 2}
+        for entity in entities:
+            name = entity["name"]
+            signals = [{"name": f"signal-{index}", "status": {"healthState": "Healthy", "value": 0, "reportedAt": now}}
+                       for index in range(counts.get(name, 0))]
+            entity["properties"]["signalGroups"]["azureLogAnalytics"] = {"signals": signals}
+            if name in ("apim", "aks", "inventory-sql", "catalog-sql"):
+                entity["properties"]["signalGroups"]["azureResource"] = {
+                    "resourceHealth": {"enabled": "Enabled", "status": {"healthState": "Healthy"}}}
+        return entities
+
+    def test_health_check_detects_unknown_stale_and_missing_evidence(self):
+        entities = self.health_entities()
+        with patch.object(lab, "az_json", return_value={"value": entities}):
+            lab.health_report(configuration(), expected_state="Healthy")
+        for case in ("unknown", "stale", "missing", "wrong-root", "missing-status"):
+            data = copy.deepcopy(entities)
+            signal = data[1]["properties"]["signalGroups"]["azureLogAnalytics"]["signals"][0]
+            if case == "unknown":
+                signal["status"]["healthState"] = "Unknown"
+            elif case == "stale":
+                signal["status"]["reportedAt"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+            elif case == "missing":
+                data.pop()
+            elif case == "wrong-root":
+                data[0]["properties"]["healthState"] = "Degraded"
+            else:
+                signal["status"] = None
+            with self.subTest(case=case), patch.object(lab, "az_json", return_value={"value": data}):
+                with self.assertRaisesRegex(lab.LabError, "Health validation incomplete"):
+                    lab.health_report(configuration(), expected_state="Healthy")
+                lab.health_report(configuration())
+
+    def test_health_report_paginates_and_can_verify_expected_partial_failure(self):
+        entities = self.health_entities()
+        entities[0]["properties"]["healthState"] = "Degraded"
+        url = f"https://management.azure.com{lab.health_model_id(configuration())}/entities?api-version=2026-11-01&skiptoken=next"
+        with patch.object(lab, "az_json", side_effect=[{"value": entities[:5], "nextLink": url},
+                                                    {"value": entities[5:]}]):
+            lab.health_report(configuration(), expected_state="Degraded")
+
+    def test_annotations_skip_absent_models_and_warn_without_breaking_recovery(self):
+        with patch.object(lab, "az_json", return_value=[]), patch.object(lab, "az") as azure:
+            lab.annotate_health(configuration(), "reset")
+            azure.assert_not_called()
+        with patch.object(lab, "az_json", return_value=[{"id": lab.health_model_id(configuration())}]), patch.object(lab, "az", side_effect=lab.LabError("denied")) as azure:
+            lab.annotate_health(configuration(), "reset", "catalog-api")
+            self.assertIn("/entities/catalog-api/addDataAnnotation", azure.call_args.args[4])
+
+    def test_make_timed_traffic_forwards_options_and_has_sufficient_timeout(self):
+        result = subprocess.run(["make", "-n", "traffic", "DURATION=900", "INTERVAL=5"],
+                                cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('--duration "900"', result.stdout)
+        args = lab.parser().parse_args(["traffic", "--duration", "900", "--interval", "5"])
+        with tempfile.TemporaryDirectory() as temporary, patch.object(lab, "lab_directory", return_value=Path(temporary)), patch.object(lab, "outputs", return_value={"endpointUrl": "https://lab.example.test"}), patch.object(lab, "run", return_value="ok") as run:
+            lab.runtime_actions(configuration(), ("traffic",), args)
+            self.assertEqual(run.call_args.kwargs["timeout"], 1020)
+            self.assertEqual(run.call_args.args[0][-2:], ["--duration", 900])
+
+    def test_invalid_traffic_fails_before_azure_access(self):
+        with patch.object(lab, "bicep_preflight") as preflight:
+            self.assertEqual(lab.main(["traffic", "--duration", "900", "--interval", "1"]), 1)
+            preflight.assert_not_called()
 
     def test_deploy_and_what_if_use_one_compiled_parameter_file(self):
         config = configuration()

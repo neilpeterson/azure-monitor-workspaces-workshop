@@ -6,7 +6,7 @@ Images: state.images.catalog/inventory (immutable registry digest references).
 Kubernetes mutations require --execute, KUBECONFIG and KUBE_CONTEXT.
 No Azure resource creation, credential-context changes, or image publication.
 
-Required for render/apply:
+Inputs for render/apply:
   config.network.ingressIpAddress; state.network.apimSubnetPrefix;
   state.sql.{sqlServerFqdn,sqlPrivateEndpointIp,inventoryDatabaseName,
   catalogDatabaseName,inventoryIdentityClientId,catalogIdentityClientId};
@@ -33,7 +33,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from runtime_manifests import GATEWAY, NAMESPACE, OWNER, ROOT, private_ip, render, required
+from runtime_manifests import GATEWAY, NAMESPACE, OWNER, ROOT, gateway_settings, render, required
 
 
 def run(command, *, payload=None, env=None, timeout=330):
@@ -100,15 +100,15 @@ def apply(config, state):
         cluster.rollout(service)
     cluster.call("wait", "--for=condition=Programmed", "gateway/" + GATEWAY, "--timeout=300s")
     service = json.loads(cluster.call("get", "service", GATEWAY + "-approuting-istio", "-o", "json"))
-    expected_ip = private_ip(required(config.get("network", {}), "ingressIpAddress"))
+    expected_ip, source, annotations = gateway_settings(config, state)
     addresses = [item.get("ip") for item in service.get("status", {}).get("loadBalancer", {}).get("ingress", [])]
     if addresses != [expected_ip]:
-        raise RuntimeError("Gateway must expose only the configured private IPv4 address")
+        raise RuntimeError("Gateway must expose only the configured IPv4 address")
     spec = service["spec"]
-    if (service["metadata"].get("annotations", {}).get("service.beta.kubernetes.io/azure-load-balancer-internal") != "true"
-            or spec.get("loadBalancerSourceRanges") != [state["network"]["apimSubnetPrefix"]]
+    if (any(service["metadata"].get("annotations", {}).get(key) != value for key, value in annotations.items())
+            or spec.get("loadBalancerSourceRanges") != [source]
             or spec.get("externalTrafficPolicy") != "Local"):
-        raise RuntimeError("Managed gateway did not preserve the APIM-only internal LB settings")
+        raise RuntimeError("Managed gateway did not preserve the APIM-only load balancer settings")
     ports = {p["port"] for p in spec["ports"]}
     if 80 not in ports or ports - {80, 15021}:
         raise RuntimeError("Gateway has unexpected listener ports")
@@ -202,9 +202,13 @@ def smoke(url):
     return {"smoke": "passed", "stockRestored": True}
 
 
-def traffic(url, count, interval):
+def traffic(url, count, interval, duration=0):
+    if not 0 <= duration <= 3600 or (duration and not 5 <= interval <= 60):
+        raise ValueError("duration must be 0..3600 seconds; timed traffic requires interval 5..60")
     statuses = {}
-    for index in range(count):
+    deadline = time.monotonic() + duration if duration else None
+    iterations = 0
+    while (deadline is None and iterations < count) or (deadline is not None and time.monotonic() < deadline):
         status, _ = request(url, "/stock/SKU-1001")
         statuses[str(status)] = statuses.get(str(status), 0) + 1
         path = "/stock/SKU-1001/adjustments"
@@ -217,9 +221,12 @@ def traffic(url, count, interval):
             statuses[key] = statuses.get(key, 0) + 1
             if restored != 201:
                 raise RuntimeError("Traffic compensating adjustment failed; stop faults and check SKU-1001 stock")
-        if index + 1 < count:
+        iterations += 1
+        if deadline is not None:
+            time.sleep(min(interval, max(0, deadline - time.monotonic())))
+        elif iterations < count:
             time.sleep(interval)
-    return {"iterations": count, "statuses": statuses}
+    return {"iterations": iterations, "statuses": statuses}
 
 
 def main(argv=None):
@@ -234,6 +241,7 @@ def main(argv=None):
     parser.add_argument("--latency-ms", type=int, default=0)
     parser.add_argument("--count", type=int, default=30)
     parser.add_argument("--interval", type=float, default=1.0)
+    parser.add_argument("--duration", type=int, default=0)
     args = parser.parse_args(argv)
     try:
         config = json.loads(args.config.read_text())
@@ -245,6 +253,8 @@ def main(argv=None):
             raise ValueError("error-rate must be 0..1 and latency-ms 0..30000")
         if not 1 <= args.count <= 1000 or not 0 <= args.interval <= 60:
             raise ValueError("count must be 1..1000 and interval 0..60 seconds")
+        if not 0 <= args.duration <= 3600 or (args.duration and not 5 <= args.interval <= 60):
+            raise ValueError("duration must be 0..3600 seconds; timed traffic requires interval 5..60")
         if args.command in {"render", "apply"}:
             manifests = render(config, state)
             result = apply(config, state) if args.command == "apply" and args.execute else manifests
@@ -259,7 +269,7 @@ def main(argv=None):
                                 for service in ("catalog", "inventory")]}
         else:
             url = check_url(args.url or required(config.get("runtime", {}), "url"))
-            result = smoke(url) if args.command == "smoke" else traffic(url, args.count, args.interval)
+            result = smoke(url) if args.command == "smoke" else traffic(url, args.count, args.interval, args.duration)
         print(json.dumps(result, indent=2))
         return 0
     except (ValueError, KeyError, OSError, RuntimeError, subprocess.TimeoutExpired) as error:

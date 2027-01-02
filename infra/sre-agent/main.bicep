@@ -1,47 +1,29 @@
-targetScope = 'resourceGroup'
-
 // Verified API: https://learn.microsoft.com/azure/templates/microsoft.app/2026-07-01/agents
 // The stable Swagger makes logConfiguration optional. Omit the unverified
 // connection-string integration rather than weaken Entra-only shared monitoring.
 // No resource scopes, connectors, Agent ID, or remediation permissions are provisioned.
-param name string
-@description('Independent SRE region; verify subscription onboarding and provider availability in https://sre.azure.com before deployment.')
-param location string
-@minLength(1)
-@description('Explicit provider API identifier, e.g. MicrosoftFoundry or Anthropic. Verify subscription/region support and approve data handling first; no default provider is selected.')
-param modelProvider string
-@description('Model selection; Automatic leaves routing to the configured provider.')
-@minLength(1)
-param modelName string = 'Automatic'
-param operatorPrincipalId string
-@allowed([
-  'User'
-  'Group'
-  'ServicePrincipal'
-])
-param operatorPrincipalType string = 'User'
-param environment string
-@description('Caller ownership tags, merged over component defaults.')
-param tags object = {}
+import { WorkshopConfig, labTags } from '../config.bicep'
 
+param config WorkshopConfig
+
+var name = config.sreAgent.name
+// Independent region; verify subscription onboarding at https://sre.azure.com before deployment.
+var location = config.sreAgent.location
+var tags = union({ component: 'sre-agent' }, labTags(config))
+var operatorPrincipalId = config.sreAgent.operatorObjectId
 // Official role UUID: microsoft/sre-agent labs/starter-lab/infra/modules/sre-agent.bicep.
 var administratorRoleId = 'e79298df-d852-4c6d-84f9-5d13249d1e55'
-var resourceTags = union({
-  workshop: 'aks-api-health-model'
-  environment: environment
-  component: 'sre-agent'
-}, tags)
 
 resource identity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: '${name}-identity'
   location: location
-  tags: resourceTags
+  tags: tags
 }
 
 resource agent 'Microsoft.App/agents@2026-07-01' = {
   name: name
   location: location
-  tags: resourceTags
+  tags: tags
   identity: {
     type: 'SystemAssigned,UserAssigned'
     userAssignedIdentities: {
@@ -50,8 +32,9 @@ resource agent 'Microsoft.App/agents@2026-07-01' = {
   }
   properties: {
     defaultModel: {
-      provider: modelProvider
-      name: modelName
+      provider: config.sreAgent.modelProvider
+      // Automatic leaves model routing to the configured provider.
+      name: 'Automatic'
     }
     actionConfiguration: {
       mode: 'Review'
@@ -68,12 +51,13 @@ resource operatorAccess 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', administratorRoleId)
     principalId: operatorPrincipalId
-    principalType: operatorPrincipalType
+    principalType: 'User'
   }
 }
 
-output resourceId string = agent.id
-output accessUrl string = agent.properties.agentEndpoint
-output principalId string = agent.identity.principalId!
-output userAssignedIdentityResourceId string = identity.id
-output userAssignedIdentityPrincipalId string = identity.properties.principalId
+output result object = {
+  resourceId: agent.id
+  accessUrl: agent.properties.agentEndpoint
+  principalId: agent.identity.principalId!
+  userAssignedIdentityResourceId: identity.id
+}

@@ -1,46 +1,40 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-@description('Separate post-milestone opt-in. False creates no resources; never include this module in the initial deployment.')
-param enableHealthModel bool = false
-param location string
-param healthModelName string
-param workspaceName string
-param applicationInsightsName string
-param frontDoorName string
-param apimName string
-param aksName string
-param sqlServerName string
-param inventoryDatabaseName string
-param catalogDatabaseName string
-param kubernetesNamespace string = 'inventory'
-param inventoryServiceName string = 'inventory-api'
-param catalogServiceName string = 'catalog-api'
-param inventoryRoleName string = 'inventory-api'
-param catalogRoleName string = 'catalog-api'
-param tags object = {}
+param config WorkshopConfig
+@description('The `result` outputs of the components this one depends on.')
+param dependencies object = {}
 
-module model './model.bicep' = if (enableHealthModel) {
-  name: '${deployment().name}-model'
+var name = 'health-${config.deployment.namePrefix}'
+
+module model './model.bicep' = {
+  name: 'health-model-resources'
   params: {
-    location: location
-    healthModelName: healthModelName
-    workspaceName: workspaceName
-    applicationInsightsName: applicationInsightsName
-    frontDoorName: frontDoorName
-    apimName: apimName
-    aksName: aksName
-    sqlServerName: sqlServerName
-    inventoryDatabaseName: inventoryDatabaseName
-    catalogDatabaseName: catalogDatabaseName
-    kubernetesNamespace: kubernetesNamespace
-    inventoryServiceName: inventoryServiceName
-    catalogServiceName: catalogServiceName
-    inventoryRoleName: inventoryRoleName
-    catalogRoleName: catalogRoleName
-    tags: tags
+    location: config.healthModel.location
+    healthModelName: name
+    settings: config.healthModel.?settings ?? {}
+    frontDoorUrl: dependencies.afd.endpointUrl
+    webTestLocation: config.deployment.location
+    workspaceName: dependencies.monitoring.workspaceName
+    applicationInsightsName: dependencies.monitoring.applicationInsightsName
+    frontDoorName: dependencies.afd.profileName
+    apimName: dependencies.apim.name
+    apimSkuName: config.apim.skuName
+    aksName: dependencies.aks.clusterName
+    sqlServerName: dependencies.sql.sqlServerName
+    inventoryDatabaseName: 'inventory'
+    catalogDatabaseName: 'catalog'
+    kubernetesNamespace: 'inventory'
+    inventoryServiceName: 'inventory-api'
+    catalogServiceName: 'catalog-api'
+    inventoryRoleName: 'inventory-api'
+    catalogRoleName: 'catalog-api'
+    tags: labTags(config)
   }
 }
 
-output enabled bool = enableHealthModel
-output healthModelResourceId string = enableHealthModel ? model!.outputs.healthModelResourceId : ''
-output healthModelPrincipalId string = enableHealthModel ? model!.outputs.healthModelPrincipalId : ''
+output result object = {
+  name: name
+  resourceId: model.outputs.healthModelResourceId
+  principalId: model.outputs.healthModelPrincipalId
+  syntheticTestNames: model.outputs.syntheticTestNames
+}

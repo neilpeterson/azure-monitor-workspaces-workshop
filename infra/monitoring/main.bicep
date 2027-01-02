@@ -1,23 +1,19 @@
-targetScope = 'resourceGroup'
+import { WorkshopConfig, labTags } from '../config.bicep'
 
-param location string
-param workspaceName string
-param applicationInsightsName string
-param tags object = {}
+param config WorkshopConfig
 
-@minValue(30)
-@maxValue(730)
-param retentionInDays int = 30
+var location = config.deployment.location
+var tags = labTags(config)
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
-  name: workspaceName
+  name: 'log-${config.deployment.namePrefix}'
   location: location
   tags: tags
   properties: {
     sku: {
       name: 'PerGB2018'
     }
-    retentionInDays: retentionInDays
+    retentionInDays: config.monitoring.retentionInDays
     features: {
       disableLocalAuth: true
       enableLogAccessUsingOnlyResourcePermissions: false
@@ -28,7 +24,7 @@ resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
 }
 
 resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
-  name: applicationInsightsName
+  name: 'appi-${config.deployment.namePrefix}'
   location: location
   kind: 'web'
   tags: tags
@@ -43,10 +39,12 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
   }
 }
 
-output workspaceResourceId string = workspace.id
-output workspaceCustomerId string = workspace.properties.customerId
-output applicationInsightsResourceId string = applicationInsights.id
-output applicationInsightsName string = applicationInsights.name
-output applicationInsightsAppId string = applicationInsights.properties.AppId
-// Routing metadata, not an ingestion credential: local authentication is disabled.
-output applicationInsightsConnectionString string = applicationInsights.properties.ConnectionString
+output result object = {
+  workspaceName: workspace.name
+  location: location
+  workspaceResourceId: workspace.id
+  applicationInsightsName: applicationInsights.name
+  applicationInsightsAppId: applicationInsights.properties.AppId
+  // Routing metadata, not an ingestion credential: local authentication is disabled.
+  applicationInsightsConnectionString: applicationInsights.properties.ConnectionString
+}

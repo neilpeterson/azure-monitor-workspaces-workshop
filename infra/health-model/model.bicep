@@ -2,10 +2,15 @@ targetScope = 'resourceGroup'
 
 param location string
 param healthModelName string
+param frontDoorUrl string
+param webTestLocation string
+param settings object
 param workspaceName string
 param applicationInsightsName string
 param frontDoorName string
 param apimName string
+@allowed(['Developer', 'PremiumV2'])
+param apimSkuName string
 param aksName string
 param sqlServerName string
 param inventoryDatabaseName string
@@ -16,6 +21,74 @@ param catalogServiceName string
 param inventoryRoleName string
 param catalogRoleName string
 param tags object
+
+var tuning = union(loadJsonContent('settings.json'), settings)
+var queryWindowStart = tuning.windowMinutes + tuning.ingestionDelayMinutes
+var queryTimeGrain = 'PT${queryWindowStart + 1}M'
+var refreshInterval = tuning.refreshMinutes == 60 ? 'PT1H' : 'PT${tuning.refreshMinutes}M'
+// The adjustment asks for far more stock than exists, so it exercises the whole path, including both
+// databases, and is then refused. It never changes stock.
+var liveTests = [
+  {
+    name: '${healthModelName}-stock-read'
+    verb: 'GET'
+    path: '/stock/SKU-1001'
+    body: null
+    expectedStatus: 200
+    expectedText: 'SKU-1001'
+  }
+  {
+    name: '${healthModelName}-stock-adjustment'
+    verb: 'POST'
+    path: '/stock/SKU-1001/adjustments'
+    body: base64('{"delta":-1000000,"reason":"health test"}')
+    expectedStatus: 409
+    expectedText: 'Insufficient stock'
+  }
+]
+
+resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
+  name: applicationInsightsName
+}
+
+resource webTests 'Microsoft.Insights/webtests@2022-06-15' = [
+  for test in liveTests: {
+    name: test.name
+    location: webTestLocation
+    kind: 'standard'
+    tags: union(tags, {
+      'hidden-link:${appInsights.id}': 'Resource'
+    })
+    properties: {
+      Name: test.name
+      SyntheticMonitorId: test.name
+      Kind: 'standard'
+      Enabled: tuning.syntheticTestsEnabled
+      Frequency: 300
+      Timeout: 30
+      RetryEnabled: false
+      Locations: [for id in tuning.syntheticLocations: { Id: id }]
+      Request: {
+        RequestUrl: '${frontDoorUrl}${test.path}'
+        HttpVerb: test.verb
+        RequestBody: test.body
+        Headers: test.body == null ? null : [{ key: 'Content-Type', value: 'application/json' }]
+        FollowRedirects: false
+        ParseDependentRequests: false
+      }
+      ValidationRules: {
+        ExpectedHttpStatusCode: test.expectedStatus
+        SSLCheck: true
+        SSLCertRemainingLifetimeCheck: 7
+        ContentValidation: {
+          ContentMatch: test.expectedText
+          IgnoreCase: false
+          PassIfTextFound: true
+        }
+      }
+    }
+  }
+]
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
@@ -128,18 +201,10 @@ resource authentication 'Microsoft.CloudHealth/healthmodels/authenticationsettin
 }
 
 var graph = loadJsonContent('model.json')
-var requestTemplate = loadTextContent('queries/requests.kql')
-var podTemplate = loadTextContent('queries/pods.kql')
-var dependencyTemplate = loadTextContent('queries/dependencies.kql')
+var requestTemplate = replace(replace(loadTextContent('queries/requests.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
+var podTemplate = replace(replace(loadTextContent('queries/pods.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
+var syntheticTemplate = replace(replace(replace(loadTextContent('queries/availability.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__APP_ID_JSON__', string([appInsights.id]))
 var appIdJson = string([resourceId('Microsoft.Insights/components', applicationInsightsName)])
-var roles = {
-  inventory: inventoryRoleName
-  catalog: catalogRoleName
-}
-var services = {
-  inventory: inventoryServiceName
-  catalog: catalogServiceName
-}
 var resources = {
   'front-door': frontDoor.id
   apim: apim.id
@@ -148,44 +213,209 @@ var resources = {
   'catalog-sql': catalogDatabase.id
 }
 var errorRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 5 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 20 }
+  degradedRule: { operator: 'GreaterThanOrEqual', threshold: tuning.errorDegradedPercent }
+  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: tuning.errorUnhealthyPercent }
 }
 var latencyRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 1000 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 3000 }
-}
-var coverageRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 1 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 2 }
+  degradedRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyDegradedMs }
+  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyUnhealthyMs }
 }
 var availabilityRules = {
   degradedRule: { operator: 'LessThan', threshold: 100 }
   unhealthyRule: { operator: 'LessThan', threshold: 90 }
 }
-var requestSignals = [
-  {
-    name: 'server-errors'
-    unit: 'Percent'
-    value: 'iff(Observed < 5, real(null), 100.0 * Failed / Requests)'
-    rules: errorRules
-  }
-  { name: 'latency-p95', unit: 'MilliSeconds', value: 'iff(Observed < 5, real(null), P95)', rules: latencyRules }
-  { name: 'sample-coverage', unit: 'Count', value: 'iff(Observed < 5, 1.0, 0.0)', rules: coverageRules }
+// High load is a warning, not an outage. The API requires an Unhealthy rule, so use one that a percentage
+// cannot reach.
+var neverUnhealthy = { operator: 'GreaterThan', threshold: 100 }
+var capacityRules = {
+  degradedRule: { operator: 'GreaterThan', threshold: tuning.capacityDegradedPercent }
+  unhealthyRule: neverUnhealthy
+}
+var dtuRules = {
+  degradedRule: { operator: 'GreaterThan', threshold: tuning.dtuDegradedPercent }
+  unhealthyRule: neverUnhealthy
+}
+var podRules = {
+  degradedRule: { operator: 'LessThan', threshold: tuning.minimumRunningPods }
+  unhealthyRule: { operator: 'LessThan', threshold: 1 }
+}
+// Every metric uses Average. On non-Premium classic APIM tiers, Maximum always reports 0.
+var metricDefaults = {
+  signalKind: 'AzureResourceMetric'
+  aggregationType: 'Average'
+  dataUnit: 'Percent'
+  refreshInterval: refreshInterval
+  timeGrain: 'PT${tuning.windowMinutes}M'
+}
+var databaseSignals = [
+  union(metricDefaults, {
+    name: 'availability'
+    metricNamespace: 'Microsoft.Sql/servers/databases'
+    metricName: 'availability'
+    evaluationRules: availabilityRules
+  })
+  union(metricDefaults, {
+    name: 'dtu-percent'
+    metricNamespace: 'Microsoft.Sql/servers/databases'
+    metricName: 'dtu_consumption_percent'
+    evaluationRules: dtuRules
+  })
 ]
+var metricSignals = {
+  'front-door': [
+    union(metricDefaults, {
+      name: 'availability'
+      metricNamespace: 'Microsoft.Cdn/profiles'
+      metricName: 'OriginHealthPercentage'
+      evaluationRules: availabilityRules
+    })
+  ]
+  apim: [
+    union(metricDefaults, {
+      name: 'gateway-capacity'
+      metricNamespace: 'Microsoft.ApiManagement/service'
+      // v2 tiers report gateway CPU instead of the classic Capacity metric.
+      metricName: apimSkuName == 'PremiumV2' ? 'CpuPercent_Gateway' : 'Capacity'
+      timeGrain: 'PT30M'
+      evaluationRules: capacityRules
+    })
+  ]
+  aks: []
+  'inventory-sql': databaseSignals
+  'catalog-sql': databaseSignals
+}
+var queryDefaults = {
+  signalKind: 'LogAnalyticsQuery'
+  valueColumnName: 'value'
+  refreshInterval: refreshInterval
+  timeGrain: queryTimeGrain
+}
+var errorPercent = 'iff(Observed < ${tuning.minimumSamples}, real(null), 100.0 * Failed / Requests)'
+var latencyP95 = 'iff(Observed < ${tuning.minimumSamples}, real(null), P95)'
+
+func requestQuery(template string, appIdJson string, role string, operation string, value string) string =>
+  replace(
+    replace(
+      replace(replace(template, '__ROLE_JSON__', string([role])), '__APP_ID_JSON__', appIdJson),
+      '__OPERATION__',
+      operation
+    ),
+    '__VALUE__',
+    value
+  )
+
+func podQuery(template string, clusterId string, namespace string, service string) string =>
+  replace(
+    replace(
+      replace(template, '__CLUSTER_ID_JSON__', string([clusterId])),
+      '__NAMESPACE_JSON__',
+      string([namespace])
+    ),
+    '__SERVICE_JSON__',
+    string([service])
+  )
+
+func liveTestErrors(template string, testName string) string =>
+  replace(
+    replace(template, '__TEST_NAME_JSON__', string([testName])),
+    '__VALUE__',
+    'iff(Observed == 0, real(null), 100.0 * Failed / Observed)'
+  )
+
+// Only the user actions measure user requests. Failed adjustments counted on any shared entity would
+// bypass the Limited impact of Adjust stock.
+var logSignals = {
+  'stock-read': concat(
+    [
+      union(queryDefaults, {
+        name: 'server-errors'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', errorPercent)
+        dataUnit: 'Percent'
+        evaluationRules: errorRules
+      })
+      union(queryDefaults, {
+        name: 'latency-p95'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'read', latencyP95)
+        dataUnit: 'MilliSeconds'
+        evaluationRules: latencyRules
+      })
+    ],
+    tuning.syntheticTestsEnabled
+      ? [
+          union(queryDefaults, {
+            name: 'live-test-errors'
+            queryText: liveTestErrors(syntheticTemplate, liveTests[0].name)
+            dataUnit: 'Percent'
+            evaluationRules: errorRules
+          })
+        ]
+      : []
+  )
+  'stock-adjustment': concat(
+    [
+      union(queryDefaults, {
+        name: 'server-errors'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', errorPercent)
+        dataUnit: 'Percent'
+        evaluationRules: errorRules
+      })
+      union(queryDefaults, {
+        name: 'latency-p95'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', latencyP95)
+        dataUnit: 'MilliSeconds'
+        evaluationRules: latencyRules
+      })
+    ],
+    tuning.syntheticTestsEnabled
+      ? [
+          union(queryDefaults, {
+            name: 'live-test-errors'
+            queryText: liveTestErrors(syntheticTemplate, liveTests[1].name)
+            dataUnit: 'Percent'
+            evaluationRules: errorRules
+          })
+        ]
+      : []
+  )
+  'public-entry': []
+  'inventory-api': [
+    union(queryDefaults, {
+      name: 'running-pods'
+      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, inventoryServiceName)
+      dataUnit: 'Count'
+      evaluationRules: podRules
+    })
+  ]
+  'catalog-api': [
+    union(queryDefaults, {
+      name: 'running-pods'
+      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, catalogServiceName)
+      dataUnit: 'Count'
+      evaluationRules: podRules
+    })
+    union(queryDefaults, {
+      name: 'server-errors'
+      queryText: requestQuery(requestTemplate, appIdJson, catalogRoleName, 'catalog', errorPercent)
+      dataUnit: 'Percent'
+      evaluationRules: errorRules
+    })
+  ]
+  'front-door': []
+  apim: []
+  aks: []
+  'inventory-sql': []
+  'catalog-sql': []
+}
 
 // The service creates a root whose entity name equals the model name.
 resource root 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = {
   parent: healthModel
   name: healthModelName
   properties: {
-    displayName: 'Inventory workload (operation availability)'
+    displayName: 'Inventory workload'
     signalGroups: {
       dependencies: {
-        aggregationType: 'MaxNotHealthy'
-        degradedThreshold: 1
-        unhealthyThreshold: 2
-        unit: 'Absolute'
+        aggregationType: 'WorstOf'
         ignoreUnknown: false
       }
     }
@@ -198,7 +428,7 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
     name: entity.name
     properties: {
       displayName: entity.displayName
-      impact: 'Standard'
+      impact: entity.?impact ?? 'Standard'
       signalGroups: union(
         {
           dependencies: {
@@ -214,139 +444,21 @@ resource entities 'Microsoft.CloudHealth/healthmodels/entities@2026-11-01' = [
                 resourceHealth: {
                   enabled: entity.name == 'front-door' ? 'Disabled' : 'Enabled'
                 }
-                signals: entity.kind == 'database' || entity.name == 'front-door'
-                  ? [
-                      {
-                        name: 'availability'
-                        signalKind: 'AzureResourceMetric'
-                        metricNamespace: entity.kind == 'database'
-                          ? 'Microsoft.Sql/servers/databases'
-                          : 'Microsoft.Cdn/profiles'
-                        metricName: entity.kind == 'database' ? 'availability' : 'OriginHealthPercentage'
-                        aggregationType: 'Average'
-                        dataUnit: 'Percent'
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT5M'
-                        evaluationRules: availabilityRules
-                      }
-                    ]
-                  : []
+                signals: metricSignals[entity.name]
               }
             }
           : {},
-        entity.kind != 'infrastructure'
-          ? {
+        empty(logSignals[entity.name])
+          ? {}
+          : {
               azureLogAnalytics: {
                 authenticationSetting: authentication.name
                 logAnalyticsWorkspaceResourceId: workspace.id
-                signals: entity.kind == 'database'
-                  ? [
-                      {
-                        name: 'sql-client-failures'
-                        signalKind: 'LogAnalyticsQuery'
-                        queryText: replace(
-                          replace(dependencyTemplate, '__ROLE_JSON__', string([roles[entity.role]])),
-                          '__APP_ID_JSON__',
-                          appIdJson
-                        )
-                        valueColumnName: 'value'
-                        dataUnit: 'Percent'
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT10M'
-                        evaluationRules: errorRules
-                      }
-                    ]
-                  : concat(
-                      map(requestSignals, signal => {
-                        name: signal.name
-                        signalKind: 'LogAnalyticsQuery'
-                        queryText: replace(
-                          replace(
-                            replace(
-                              replace(requestTemplate, '__ROLE_JSON__', string([roles[entity.role]])),
-                              '__APP_ID_JSON__',
-                              appIdJson
-                            ),
-                            '__OPERATION__',
-                            entity.kind == 'operation' ? entity.operation : 'readiness'
-                          ),
-                          '__VALUE__',
-                          signal.value
-                        )
-                        valueColumnName: 'value'
-                        dataUnit: signal.unit
-                        refreshInterval: 'PT1M'
-                        timeGrain: 'PT10M'
-                        evaluationRules: signal.rules
-                      }),
-                      entity.kind == 'service'
-                        ? [
-                            {
-                              name: 'running-pods'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(
-                                replace(
-                                  replace(podTemplate, '__CLUSTER_ID_JSON__', string([aks.id])),
-                                  '__NAMESPACE_JSON__',
-                                  string([kubernetesNamespace])
-                                ),
-                                '__SERVICE_JSON__',
-                                string([services[entity.role]])
-                              )
-                              valueColumnName: 'value'
-                              dataUnit: 'Count'
-                              refreshInterval: 'PT1M'
-                              timeGrain: 'PT10M'
-                              evaluationRules: {
-                                unhealthyRule: { operator: 'LessThan', threshold: 1 }
-                              }
-                            }
-                          ]
-                        : [],
-                      entity.name == 'catalog-api'
-                        ? [
-                            {
-                              name: 'catalog-server-errors'
-                              signalKind: 'LogAnalyticsQuery'
-                              queryText: replace(
-                                replace(
-                                  replace(
-                                    replace(requestTemplate, '__ROLE_JSON__', string([catalogRoleName])),
-                                    '__APP_ID_JSON__',
-                                    appIdJson
-                                  ),
-                                  '__OPERATION__',
-                                  'catalog'
-                                ),
-                                '__VALUE__',
-                                requestSignals[0].value
-                              )
-                              valueColumnName: 'value'
-                              dataUnit: 'Percent'
-                              refreshInterval: 'PT1M'
-                              timeGrain: 'PT10M'
-                              evaluationRules: errorRules
-                            }
-                          ]
-                        : []
-                    )
+                signals: logSignals[entity.name]
               }
             }
-          : {}
       )
     }
-  }
-]
-
-resource operationRelationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11-01' = [
-  for operation in ['stock-read', 'stock-adjustment']: {
-    parent: healthModel
-    name: 'root-to-${operation}'
-    properties: {
-      parentEntityName: root.name
-      childEntityName: operation
-    }
-    dependsOn: [entities]
   }
 ]
 
@@ -355,7 +467,7 @@ resource relationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11
     parent: healthModel
     name: '${relationship.parent}-to-${relationship.child}'
     properties: {
-      parentEntityName: relationship.parent
+      parentEntityName: relationship.parent == 'root' ? root.name : relationship.parent
       childEntityName: relationship.child
     }
     dependsOn: [entities]
@@ -364,3 +476,4 @@ resource relationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11
 
 output healthModelResourceId string = healthModel.id
 output healthModelPrincipalId string = healthModel.identity.principalId
+output syntheticTestNames array = [for test in liveTests: test.name]

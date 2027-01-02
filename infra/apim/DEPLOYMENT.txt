@@ -2,9 +2,9 @@ Edge deployment order and controls
 =================================
 
 1. Deploy monitoring and the network's dedicated APIM subnet/NSG.
-2. Deploy infra/afd/main.bicep using the predictable string
-   <apim-name>.azure-api.net, not an output reference to the APIM module.
-3. Deploy infra/apim/main.bicep using AFD's frontDoorId UUID output, not its ARM
+2. Deploy infra/afd/main.bicep. It derives the predictable string
+   <apim-name>.azure-api.net rather than referencing an APIM output.
+3. Deploy infra/apim/main.bicep, which uses AFD's frontDoorId UUID output, not its ARM
    profileResourceId. This order avoids the APIM/AFD dependency cycle. AFD probes
    are expected to fail until APIM and the workloads are ready.
 

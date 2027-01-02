@@ -1,26 +1,29 @@
 {
   "entities": [
-    {"name": "stock-read", "displayName": "Read stock", "kind": "operation", "role": "inventory", "operation": "read"},
-    {"name": "stock-adjustment", "displayName": "Adjust stock", "kind": "operation", "role": "inventory", "operation": "adjustment"},
-    {"name": "inventory-api", "displayName": "Inventory readiness and pods", "kind": "service", "role": "inventory"},
-    {"name": "catalog-api", "displayName": "Catalog requests, readiness and pods", "kind": "service", "role": "catalog"},
-    {"name": "inventory-sql", "displayName": "Inventory SQL", "kind": "database", "role": "inventory"},
-    {"name": "catalog-sql", "displayName": "Catalog SQL", "kind": "database", "role": "catalog"},
-    {"name": "front-door", "displayName": "Front Door origin reachability", "kind": "infrastructure"},
-    {"name": "apim", "displayName": "API Management platform", "kind": "infrastructure"},
-    {"name": "aks", "displayName": "AKS platform", "kind": "infrastructure"}
+    {"name": "stock-read", "displayName": "Look up stock (live test, logs)"},
+    {"name": "stock-adjustment", "displayName": "Adjust stock (live test, logs)", "impact": "Limited"},
+    {"name": "public-entry", "displayName": "Public entry"},
+    {"name": "inventory-api", "displayName": "Inventory API (pods)"},
+    {"name": "catalog-api", "displayName": "Catalog API (pods, logs)"},
+    {"name": "front-door", "displayName": "Front Door (origin health)"},
+    {"name": "apim", "displayName": "APIM (status, load)"},
+    {"name": "aks", "displayName": "AKS (cluster status)"},
+    {"name": "inventory-sql", "displayName": "Inventory DB (status, load)"},
+    {"name": "catalog-sql", "displayName": "Catalog DB (status, load)"}
   ],
   "relationships": [
-    {"parent": "stock-read", "child": "front-door"},
-    {"parent": "stock-read", "child": "apim"},
+    {"parent": "root", "child": "stock-read"},
+    {"parent": "root", "child": "stock-adjustment"},
+    {"parent": "stock-read", "child": "public-entry"},
     {"parent": "stock-read", "child": "inventory-api"},
-    {"parent": "stock-adjustment", "child": "front-door"},
-    {"parent": "stock-adjustment", "child": "apim"},
+    {"parent": "stock-adjustment", "child": "public-entry"},
     {"parent": "stock-adjustment", "child": "inventory-api"},
     {"parent": "stock-adjustment", "child": "catalog-api"},
-    {"parent": "inventory-api", "child": "inventory-sql"},
+    {"parent": "public-entry", "child": "front-door"},
+    {"parent": "public-entry", "child": "apim"},
     {"parent": "inventory-api", "child": "aks"},
-    {"parent": "catalog-api", "child": "catalog-sql"},
-    {"parent": "catalog-api", "child": "aks"}
+    {"parent": "inventory-api", "child": "inventory-sql"},
+    {"parent": "catalog-api", "child": "aks"},
+    {"parent": "catalog-api", "child": "catalog-sql"}
   ]
 }

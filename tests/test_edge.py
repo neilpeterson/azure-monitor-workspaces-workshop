@@ -93,8 +93,8 @@ class CompiledEdgeContracts(unittest.TestCase):
 
     def test_afd_origin_is_independent_https_and_uncached(self):
         origin = self.resources("afd", "Microsoft.Cdn/profiles/originGroups/origins")[0]
-        self.assertEqual(origin["condition"], "[not(parameters('usePrivateLink'))]")
-        self.assertEqual(origin["properties"]["hostName"], "[parameters('apimHostname')]")
+        self.assertEqual(origin["condition"], "[not(variables('usePrivateLink'))]")
+        self.assertEqual(origin["properties"]["hostName"], "[variables('apimHostname')]")
         self.assertTrue(origin["properties"]["enforceCertificateNameCheck"])
         self.assertNotIn("sharedPrivateLinkResource", origin["properties"])
         route = self.resources("afd", "Microsoft.Cdn/profiles/afdEndpoints/routes")[0]["properties"]
@@ -129,9 +129,10 @@ class CompiledEdgeContracts(unittest.TestCase):
         self.assertFalse(subnet["defaultOutboundAccess"])
         self.assertIn("natGateway", subnet)
         properties = self.resources("apim", "Microsoft.ApiManagement/service")[0]["properties"]
-        self.assertIn("if(equals(parameters('skuName'), 'PremiumV2'), 'Internal', 'External')", properties)
+        self.assertEqual(self.templates["apim"]["variables"]["usePrivateLink"], "[equals(parameters('config').apim.skuName, 'PremiumV2')]")
+        self.assertIn("if(variables('usePrivateLink'), 'Internal', 'External')", properties)
         self.assertIn("parameters('disablePublicNetworkAccess')", properties)
-        self.assertIn("if(equals(parameters('skuName'), 'Developer'), createObject('customProperties'", properties)
+        self.assertIn("if(not(variables('usePrivateLink')), createObject('customProperties'", properties)
         self.assertNotIn("Internet", str(self.templates["network"]["variables"]["premiumApimOutboundRules"]))
 
     def test_apim_wildcard_ports_use_singular_property_without_changing_numeric_ranges(self):
@@ -168,10 +169,9 @@ class CompiledEdgeContracts(unittest.TestCase):
         roles = self.resources("sre-agent", "Microsoft.Authorization/roleAssignments")
         self.assertEqual(len(roles), 1)
         self.assertIn("Microsoft.App/agents", roles[0]["scope"])
-        self.assertEqual(roles[0]["properties"]["principalId"], "[parameters('operatorPrincipalId')]")
-        self.assertNotIn("connectionString", self.templates["sre-agent"]["outputs"])
-        self.assertNotIn("applicationInsightsConnectionString", self.templates["sre-agent"]["parameters"])
-        self.assertNotIn("applicationInsightsAppId", self.templates["sre-agent"]["parameters"])
+        self.assertEqual(roles[0]["properties"]["principalId"], "[variables('operatorPrincipalId')]")
+        self.assertNotIn("connectionstring", json.dumps(self.templates["sre-agent"]["outputs"]).lower())
+        self.assertEqual(set(self.templates["sre-agent"]["parameters"]), {"config"})
 
 
 if __name__ == "__main__":

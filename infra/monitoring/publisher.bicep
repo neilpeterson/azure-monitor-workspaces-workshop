@@ -21,5 +21,3 @@ resource publisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
     roleDefinitionId: publisherRoleId
   }
 }
-
-output roleAssignmentResourceId string = publisher.id

@@ -111,6 +111,13 @@ def test_existing_images_are_rescanned_without_starting_pool(builds):
     assert len([args for args in commands if args[:2] == ["trivy", "image"]]) == 2
 
 
+def test_builds_require_a_private_pool(builds):
+    config, registry, _, _, _ = builds
+    registry["buildAgentPoolName"] = ""
+    with pytest.raises(lab.LabError, match="private ACR"):
+        lab.build_images(config, registry)
+
+
 def test_scan_failure_identifies_report_and_preserves_scanner_error(builds):
     config, registry, options, _, directory = builds
     options["fail_scan"] = True
@@ -170,10 +177,15 @@ def test_remote_pool_preserves_registry_firewall_and_private_connectivity(templa
     registry = resources(acr, "Microsoft.ContainerRegistry/registries")[0]["properties"]
     assert registry["networkRuleBypassOptions"] == "None"
     assert registry["networkRuleSet"]["defaultAction"] == "Deny"
-    assert len(registry["networkRuleSet"]["ipRules"]) == 1
+    assert registry["networkRuleSet"]["ipRules"] == [
+        {"action": "Allow", "value": "[parameters('config').developerAccess.publicIpv4Cidr]"}]
+    assert not registry["adminUserEnabled"] and not registry["anonymousPullEnabled"]
+    for kind in ("Microsoft.Network/privateEndpoints", "Microsoft.Network/privateEndpoints/privateDnsZoneGroups",
+                 "Microsoft.ContainerRegistry/registries/agentPools"):
+        assert all("condition" not in item for item in resources(acr, kind)) and resources(acr, kind)
     pool = resources(acr, "Microsoft.ContainerRegistry/registries/agentPools")[0]["properties"]
     assert pool["count"] == 1
-    assert pool["virtualNetworkSubnetResourceId"] == "[parameters('buildSubnetResourceId')]"
+    assert pool["virtualNetworkSubnetResourceId"] == "[parameters('dependencies').network.buildSubnetId]"
     network = templates["network"]
     vnet = resources(network, "Microsoft.Network/virtualNetworks")[0]
     assert all(s["properties"]["defaultOutboundAccess"] is False for s in vnet["properties"]["subnets"])
@@ -203,30 +215,29 @@ def test_tagged_egress_uses_colocated_ips_and_scoped_aks_permissions(templates):
     cluster = resources(aks, "Microsoft.ContainerService/managedClusters")[0]
     for ip in (nat_ip, aks_ip):
         assert ip["location"] == nat["location"] == cluster["location"]
-        assert "uniqueString(parameters('publicIpTag'))" in ip["name"]
-    assert "empty(parameters('publicIpTag'))" in nat_ip["properties"]["ipTags"]
+        assert "uniqueString(variables('publicIpTag'))" in ip["name"]
+    assert "empty(variables('publicIpTag'))" in nat_ip["properties"]["ipTags"]
     assert "'FirstPartyUsage'" in nat_ip["properties"]["ipTags"]
-    assert aks_ip["condition"] == "[not(empty(parameters('publicIpTag')))]"
+    assert aks_ip["condition"] == "[not(empty(variables('publicIpTag')))]"
     assert aks_ip["properties"]["ipTags"] == [
         {"ipTagType": "FirstPartyUsage", "tag": "[variables('publicIpTagValue')]"}
     ]
     profile = cluster["properties"]["networkProfile"]["loadBalancerProfile"]
-    assert profile.startswith("[if(empty(parameters('publicIpTag')), createObject('managedOutboundIPs'")
+    assert profile.startswith("[if(empty(variables('publicIpTag')), createObject('managedOutboundIPs'")
     assert "createObject('outboundIPs'" in profile
     assert "resourceId('Microsoft.Network/publicIPAddresses'" in profile
     access = next(role for role in resources(aks, "Microsoft.Authorization/roleAssignments")
                   if "Microsoft.Network/publicIPAddresses" in role.get("scope", ""))
     assert access["condition"] == aks_ip["condition"]
-    assert "control-plane" in access["properties"]["principalId"]
-    assert any("publicIPAddresses" in dependency and "roleAssignments" in dependency
-               for dependency in cluster["dependsOn"])
+    assert access["properties"]["principalId"] == "[reference('controlPlaneIdentity').principalId]"
+    assert "outboundIpAccess" in cluster["dependsOn"]
     assert all(not pool["enableNodePublicIP"] for pool in cluster["properties"]["agentPoolProfiles"])
 
 
 def test_first_party_tags_add_only_a_missing_leading_slash(templates):
     expected = (
-        "[if(or(empty(parameters('publicIpTag')), startsWith(parameters('publicIpTag'), '/')), "
-        "parameters('publicIpTag'), format('/{0}', parameters('publicIpTag')))]"
+        "[if(or(empty(variables('publicIpTag')), startsWith(variables('publicIpTag'), '/')), "
+        "variables('publicIpTag'), format('/{0}', variables('publicIpTag')))]"
     )
     for component in ("network", "aks"):
         assert templates[component]["variables"]["publicIpTagValue"] == expected
