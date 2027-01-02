@@ -13,7 +13,7 @@ make deploy PARAMS=infra/parameters/local.bicepparam
 This deploys the full lab end to end: Azure infrastructure, both image builds
 and scans in ACR, SQL initialization, generated AKS manifests and workloads,
 readiness checks, public API smoke tests, and then the health model with its
-read-availability test. No separate build or deployment commands are required.
+two live tests. No separate build or deployment commands are required.
 Set `config.healthModel.location` in the parameter file and register
 `Microsoft.CloudHealth` in the target subscription before deploying.
 Commit tracked source changes before deploying.
@@ -67,32 +67,32 @@ health.
 ```mermaid
 flowchart TB
     Root["Inventory workload"]
-    Root --> AFD["Front Door (origin health)"]
-    Root --> APIM["API Management (capacity)"]
-    Root --> Read["Read stock (request logs)"]
-    Root -.->|"Limited impact"| Adjust["Adjust stock (request logs)"]
-    Read --> InvAPI["Inventory service (pods)"]
+    Root --> Look["Look up stock (live test, logs)"]
+    Root -.->|"Limited impact"| Adjust["Adjust stock (live test, logs)"]
+    Look --> Entry["Public entry"]
+    Look --> InvAPI["Inventory API (pods)"]
+    Adjust --> Entry
     Adjust --> InvAPI
-    Adjust --> CatAPI["Catalog API (pods, request logs)"]
-    InvAPI --> InvDB["Inventory DB (SQL metrics)"]
-    InvAPI --> AKS["AKS (cluster health)"]
+    Adjust --> CatAPI["Catalog API (pods, logs)"]
+    Entry --> AFD["Front Door (origin health)"]
+    Entry --> APIM["APIM (status, load)"]
+    InvAPI --> InvDB["Inventory DB (status, load)"]
+    InvAPI --> AKS["AKS (cluster status)"]
     CatAPI --> AKS
-    CatAPI --> CatDB["Catalog DB (SQL metrics)"]
+    CatAPI --> CatDB["Catalog DB (status, load)"]
 ```
 
 **How to read it:** Arrows point down to what an entity depends on; health rolls
-up in the opposite direction. Read stock and Adjust stock show what users can do;
-the other entities show why. The text in brackets names the main evidence used.
-Both operations need Inventory service; only adjusting stock needs Catalog. Both APIs
-run on AKS.
+up in the opposite direction. Look up stock and Adjust stock show what users can do;
+the boxes below them show why it might fail, first the app parts and then the Azure
+resources they run on. The text in brackets names the main evidence used.
 
-**What drives the health states:** Read stock uses a public `GET /stock/SKU-1001`
-test plus read errors and latency. Front Door uses origin health; API Management
-uses gateway capacity; AKS uses Azure Resource Health; Inventory service, which
-represents the Inventory API service, uses its running pod count; the databases use
-availability, DTU use and client failures. Adjust stock measures adjustment errors
-and latency, and Catalog API its requests, readiness and pods. Missing evidence can produce an
-**Unknown** state; it is not treated as proof of health.
+**What drives the health states:** Each user action has a live test through the public
+URL, plus its own error rate and latency. The adjustment test is always refused, so it
+never changes stock. Each API uses its running pod count, and Catalog API also its
+error rate. Front Door uses origin health, and the other resources use Azure's own
+status. High APIM or database load is only a warning (**Degraded**). Missing evidence
+can produce an **Unknown** state; it is not treated as proof of health.
 
 **Example:** A Catalog failure makes Catalog API and Adjust stock **Unhealthy**.
 Limited impact lowers that by one level, so the workload becomes **Degraded**:
@@ -147,7 +147,7 @@ on 2026-12-31.
 | Network | VNet, four subnets, NSGs, private DNS, NAT gateway, public IPs, load balancers, NICs. |
 | Identity | AKS, workload, add-on, APIM, and SRE identities with scoped permissions. |
 | Observability | Log Analytics, Application Insights, data collection rule, diagnostics, smart detector alert. |
-| Health model | Azure Monitor health model, managed identity and scoped permissions, operation/dependency entities and signals, Standard read-availability test through Front Door. |
+| Health model | Azure Monitor health model, managed identity and scoped permissions, operation/dependency entities and signals, two Standard availability tests through Front Door. |
 | SRE Agent | Agent resource and identities only; no workload connectors or remediation. |
 
 ## Services

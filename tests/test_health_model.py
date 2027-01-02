@@ -35,10 +35,11 @@ class HealthGraphTests(unittest.TestCase):
 
     def test_graph_matches_agreed_layout(self):
         self.assertEqual(self.children, {
-            "root": {"front-door", "apim", "stock-read", "stock-adjustment"},
-            "stock-read": {"inventory-api"},
+            "root": {"stock-read", "stock-adjustment"},
+            "stock-read": {"public-entry", "inventory-api"},
+            "stock-adjustment": {"public-entry", "inventory-api", "catalog-api"},
+            "public-entry": {"front-door", "apim"},
             "inventory-api": {"aks", "inventory-sql"},
-            "stock-adjustment": {"inventory-api", "catalog-api"},
             "catalog-api": {"aks", "catalog-sql"},
         })
 
@@ -76,10 +77,16 @@ class HealthGraphTests(unittest.TestCase):
                 self.assertEqual(self.state("root", failed), expected)
 
     def test_shared_outage_marks_both_operations_unhealthy(self):
-        for failed in ("aks", "inventory-api", "inventory-sql"):
+        for failed in ("front-door", "apim", "public-entry", "aks", "inventory-api", "inventory-sql"):
             for operation in ("stock-read", "stock-adjustment"):
                 with self.subTest(failed=failed, operation=operation):
                     self.assertEqual(self.state(operation, {failed: 2}), 2)
+
+    def test_catalog_outage_leaves_lookups_healthy(self):
+        for failed in ("catalog-api", "catalog-sql"):
+            with self.subTest(failed=failed):
+                self.assertEqual(self.state("stock-read", {failed: 2}), 0)
+                self.assertEqual(self.state("stock-adjustment", {failed: 2}), 2)
 
     def test_graph_has_no_missing_or_disconnected_entities(self):
         names = [entity["name"] for entity in self.graph["entities"]]
@@ -129,6 +136,9 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertIn("PT30M", metrics)
         self.assertEqual(variables["metricDefaults"]["aggregationType"], "Average")
         self.assertIn("dtu_consumption_percent", json.dumps(variables["databaseSignals"]))
+        for rules in ("capacityRules", "dtuRules"):
+            self.assertIn("neverUnhealthy", variables[rules]["unhealthyRule"], "High load alone is not an outage")
+        self.assertEqual(variables["neverUnhealthy"], {"operator": "GreaterThan", "threshold": 100})
         self.assertEqual(variables["podRules"]["unhealthyRule"], {"operator": "LessThan", "threshold": 1})
         self.assertIn("minimumRunningPods", variables["podRules"]["degradedRule"]["threshold"])
         pods = (MODEL / "queries/pods.kql").read_text()
@@ -143,28 +153,27 @@ class HealthDeploymentTests(unittest.TestCase):
         self.assertIn("queryWindowStart", variables["requestTemplate"])
         self.assertIn("ingestionDelayMinutes", variables["requestTemplate"])
         self.assertIn('_ResourceId =~ appId and AppRoleName == role', request)
-        self.assertIn('Name == "GET /readyz"', request)
         self.assertIn('Name startswith "POST /stock/"', request)
         self.assertIn("real(null)", variables["errorPercent"])
         self.assertIn("real(null)", variables["latencyP95"])
-        self.assertIn("minimumSamples", variables["missingSamples"])
-        self.assertIn("1.0, 0.0", variables["missingSamples"])
+        self.assertIn("minimumSamples", variables["errorPercent"])
 
-    def test_synthetic_test_is_read_only_and_remains_explicitly_disableable(self):
+    def test_live_tests_change_no_stock_and_remain_explicitly_disableable(self):
         inner = self.template["resources"]["model"]["properties"]["template"]
         webtest = next(item for item in resource_list(inner) if item["type"] == "Microsoft.Insights/webtests")
         props = webtest["properties"]
-        self.assertIn("syntheticReadEnabled", props["Enabled"])
+        self.assertIn("syntheticTestsEnabled", props["Enabled"])
         self.assertNotIn("condition", webtest, "Disabling must update Enabled, not leave an old test running")
-        self.assertEqual(props["Request"]["HttpVerb"], "GET")
-        self.assertIn("/stock/SKU-1001", props["Request"]["RequestUrl"])
         self.assertFalse(props["Request"]["FollowRedirects"])
-        self.assertEqual(props["ValidationRules"]["ExpectedHttpStatusCode"], 200)
         self.assertTrue(props["ValidationRules"]["SSLCheck"])
-        reads = json.dumps(inner["variables"]["logSignals"]["stock-read"])
-        self.assertIn("syntheticReadEnabled", reads)
-        self.assertIn("synthetic-read-coverage", reads)
-        self.assertIn("Observed == 0, real(null)", reads)
+        read, adjust = inner["variables"]["liveTests"]
+        self.assertEqual((read["verb"], read["path"], read["expectedStatus"]), ("GET", "/stock/SKU-1001", 200))
+        self.assertEqual((adjust["verb"], adjust["expectedStatus"]), ("POST", 409))
+        self.assertIn('"delta":-1000000', adjust["body"])
+        for entity in ("stock-read", "stock-adjustment"):
+            signals = json.dumps(inner["variables"]["logSignals"][entity])
+            self.assertIn("syntheticTestsEnabled", signals)
+            self.assertIn("live-test-errors", signals)
 
     def test_each_operation_measures_only_its_own_requests(self):
         """Failed adjustments on any other entity would bypass the Limited impact."""

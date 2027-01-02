@@ -93,13 +93,13 @@ reads still succeed while adjustments fail; reset with `make reset` and keep
 traffic running until `make health-check` succeeds again. Failed compensation
 requires inspecting stock before restarting traffic.
 
-The new Standard availability test checks public reads continuously, not writes.
-Both operations still need sufficient request evidence during the exercise.
+Two Standard availability tests check lookups and adjustments continuously; the
+adjustment is always refused, so it changes no stock. Both operations still need sufficient request evidence during the exercise.
 Annotations mark successful fault configuration and reset; missing/stale evidence
 can fail a health check even when the root shows the expected state. Model
 signals and Standard test executions cost extra. Omitting the component-only
-flag does not delete resources; separately disable/delete its web test during
-model-only cleanup. A later full deployment recreates the model/test.
+flag does not delete resources; separately disable/delete its web tests during
+model-only cleanup. A later full deployment recreates the model/tests.
 
 ## Deploy or resume
 
@@ -109,8 +109,8 @@ make deploy PARAMS=infra/parameters/local.bicepparam
 
 Full deployment provisions infrastructure, publishes two immutable image
 references, initializes SQL with the administrator identity, applies workloads,
-and checks the request path, then deploys the health model and read-availability
-test. Set `healthModel.location` and register `Microsoft.CloudHealth` before
+and checks the request path, then deploys the health model and live
+tests. Set `healthModel.location` and register `Microsoft.CloudHealth` before
 deployment. HTTPS for private ingress remains deferred.
 Missing tools or unresolved environment fields must fail preflight,
 not silently select insecure defaults.

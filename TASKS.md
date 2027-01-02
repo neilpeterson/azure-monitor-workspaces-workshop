@@ -658,7 +658,7 @@ Parameter inheritance / source-control review / preflight / resource group
   -> Final diagnostics + functional checks + source-level control review
   -> Azure SRE Agent resource-only provisioning (no workload/logging connectors)
   -> Running app + app-level recovery/cleanup walkthrough (Milestone A)
-  -> Health model + read-availability test (included in make deploy)
+  -> Health model + live tests (included in make deploy)
   -> Sustained traffic + model-state exercises (Milestone B)
 ```
 

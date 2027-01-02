@@ -3,7 +3,7 @@
 ## Delivery sequence
 
 `make deploy` deploys basic monitoring and the application, runs public API smoke
-checks, then deploys the health model and read-availability test. A failed
+checks, then deploys the health model and its two live tests. A failed
 application stage prevents that run's health-model deployment. Full preflight
 checks health-model configuration and provider availability before creating
 resources. `make what-if` includes the model in its composed resource preview,
@@ -30,12 +30,11 @@ make traffic PARAMS=infra/parameters/local.bicepparam DURATION=900 INTERVAL=5
 
 Run `make health-check` in another terminal after a complete observation window.
 It checks all expected entities, signal count, paid-signal evaluation freshness,
-known signal states, sample coverage, and the root state using the service's
+known signal states, and the root state using the service's
 evaluated results (and therefore the model's data-access identity). A green root
 alone is insufficient. For a partial-failure exercise use
-`make health-check EXPECTED_STATE=Degraded`; coverage and freshness checks still
-apply. An Unknown SQL dependency during a database outage can intentionally
-prevent a successful evidence check even if root propagation is correct.
+`make health-check EXPECTED_STATE=Degraded`; evidence and freshness checks still
+apply, so keep traffic running.
 
 Deployment checks provider registration, advertised model region/API, and prints
 an initial evaluation report. Initial Unknown/missing telemetry is reported as
@@ -43,22 +42,22 @@ pending, not proof of health; `make health-check` exits nonzero until its criter
 are met. It neither generates traffic nor retries indefinitely. Unsupported
 Resource Health and missing telemetry must be investigated, not bypassed.
 
-`config.healthModel.location` selects the model region independently. The web test
-uses the application's monitoring region. Optional overrides under
+`config.healthModel.location` selects the model region independently. The live tests
+use the application's monitoring region. Optional overrides under
 `config.healthModel.settings` merge with `infra/health-model/settings.json`:
 
 | Setting | Default | Allowed values / meaning |
 | --- | --- | --- |
 | `errorDegradedPercent`, `errorUnhealthyPercent` | 5, 20 | Integer percentages; 0 < degraded < unhealthy <= 100. |
 | `latencyDegradedMs`, `latencyUnhealthyMs` | 1000, 3000 | Integer milliseconds; 0 < degraded < unhealthy <= 60000. |
-| `capacityDegradedPercent`, `capacityUnhealthyPercent` | 40, 70 | Integer APIM gateway percentages; 0 < degraded < unhealthy < 100. |
-| `dtuDegradedPercent`, `dtuUnhealthyPercent` | 70, 90 | Integer SQL DTU percentages; 0 < degraded < unhealthy < 100. |
+| `capacityDegradedPercent` | 40 | 1..99; APIM gateway load above this is Degraded, never Unhealthy. |
+| `dtuDegradedPercent` | 70 | 1..99; SQL DTU use above this is Degraded, never Unhealthy. |
 | `minimumRunningPods` | 2 | 2..100; fewer running pods for an API is Degraded, and none is Unhealthy. |
 | `windowMinutes` | 5 | 5, 15, 30, or 60; metric and KQL observation window. |
 | `ingestionDelayMinutes` | 2 | 0..15; KQL window ends this many minutes ago. |
 | `refreshMinutes` | 1 | 1, 5, 10, 15, 30, or 60. |
-| `minimumSamples` | 5 | 1..1000 observed application spans before evaluating request/dependency rates. |
-| `syntheticReadEnabled` | true | Runs the Standard web test and attaches its two read-operation signals. |
+| `minimumSamples` | 5 | 1..1000 observed application spans before evaluating request rates. |
+| `syntheticTestsEnabled` | true | Runs both live tests and attaches one signal to each user action. |
 | `syntheticLocations` | Three Azure test-location IDs | 1..16 unique IDs; use supported Application Insights availability locations, not Azure region names. |
 
 For example, inside the local file's `config` object:
@@ -70,7 +69,7 @@ healthModel: {
   settings: {
     windowMinutes: 5
     minimumSamples: 5
-    syntheticReadEnabled: true
+    syntheticTestsEnabled: true
   }
 }
 ```
@@ -139,7 +138,7 @@ outputs of earlier components when it needs any, and returns one `result` object
 | Module | Reads from `dependencies` | `result` |
 | --- | --- | --- |
 | `monitoring/main.bicep` | None | `workspaceName`, `location`, `workspaceResourceId`, `applicationInsightsName`, `applicationInsightsAppId`, `applicationInsightsConnectionString` |
-| `health-model/main.bicep` | `monitoring`, `aks`, `sql`, `afd`, `apim` | `name`, `resourceId`, `principalId`, `syntheticTestName` |
+| `health-model/main.bicep` | `monitoring`, `aks`, `sql`, `afd`, `apim` | `name`, `resourceId`, `principalId`, `syntheticTestNames` |
 
 `monitoring/publisher.bicep` is a helper, not a component. It takes
 `applicationInsightsName` and `principalId` (managed identity object/principal
@@ -164,7 +163,7 @@ Public ARM resource types support the complete model:
 
 There is no invented standalone `signals` or `rollups` resource. The root entity
 has the model's name, as in Microsoft's Bicep quickstart. The module configures
-the auto-created root and creates nine additional entities, eleven
+the auto-created root and creates ten additional entities, thirteen
 relationships, and a system-assigned identity. No discovery, notifications,
 action groups, automation, or health alerts are enabled.
 
@@ -182,36 +181,37 @@ produce Unknown/error signals even after deployment succeeds.
 
 ```text
 Inventory workload (worst of)
-├─ Front Door (origin health)
-├─ API Management (capacity)
-├─ Read stock (request logs)
-│  └─ Inventory service (pods)
-│     ├─ AKS (cluster health)
-│     └─ Inventory DB (SQL metrics)
-└─ Adjust stock (request logs)   [Limited impact]
-   ├─ Inventory service (pods)   [same entity as above]
-   └─ Catalog API (pods, request logs)
-      ├─ AKS (cluster health)   [same entity as above]
-      └─ Catalog DB (SQL metrics)
+├─ Look up stock (live test, logs)
+│  ├─ Public entry
+│  │  ├─ Front Door (origin health)
+│  │  └─ APIM (status, load)
+│  └─ Inventory API (pods)
+│     ├─ AKS (cluster status)
+│     └─ Inventory DB (status, load)
+└─ Adjust stock (live test, logs)   [Limited impact]
+   ├─ Public entry   [same as above]
+   ├─ Inventory API   [same as above]
+   └─ Catalog API (pods, logs)
+      ├─ AKS   [same as above]
+      └─ Catalog DB (status, load)
 ```
 
-Read stock and Adjust stock show what users can do; the other entities show why.
-The text in brackets names the main kind of evidence each entity uses. Inventory
-service is the Inventory API service.
-Reading stock is the workload's main job, so a failure of reads, or of anything
-directly under the workload, makes it Unhealthy. Adjust stock has Limited impact:
-it reaches the root one level less severe. Unhealthy adjustments make the workload
-Degraded, and merely Degraded adjustments do not change it, so inspect Adjust stock
-directly as well. Every other impact is Standard.
+The model starts from what users need to do, then follows what each action needs:
+user actions, app parts, and Azure resources. An entity is linked below another only
+if the one above cannot do its job without it, so nothing but the two actions sits
+directly under the workload. Public entry groups Front Door and APIM and has no
+signals of its own. The text in brackets names the main evidence each entity uses.
 
-Both operations depend on Inventory service, so losing it or its database marks both
-Unhealthy. Both APIs run on AKS, so a cluster failure reaches both operations too.
-Neither operation is linked to Front Door or APIM, which keeps the graph simple.
-The public read test measures the whole read path. No such test exists for
-adjustments, so an outage that blocks all requests shows on Adjust stock only as
-missing samples (Degraded); the failed resource itself still marks the workload.
-Do not add an overall 5XX signal to Front Door or APIM:
-it would count failed adjustments and bypass the Limited impact.
+Looking up stock is the workload's main job, so losing it makes the workload
+Unhealthy. Losing adjustments is a partial outage: Adjust stock has Limited impact,
+so an Unhealthy Adjust stock makes the workload Degraded. A merely Degraded Adjust
+stock does not change the workload, so inspect it directly as well. Every other
+impact is Standard.
+
+Do not add an overall 5XX signal to Front Door, APIM or Inventory API: it would count
+failed adjustments and bypass the Limited impact. Front Door's origin probe reaches
+Inventory DB through `/readyz`, so a database failure also turns Front Door
+Unhealthy; check the database first when both are red.
 
 Redeploying does not delete entities or relationships removed from `model.json`.
 Delete them from an existing model separately; `make health-check` reports any
@@ -219,8 +219,8 @@ unexpected entity.
 
 `ignoreUnknown=false` is explicit. Do not mistake this for a fail-closed switch:
 WorstOf does not elevate Unknown above a known Healthy value, including at the
-root. Coverage signals on Adjust stock and the public read test address silent
-request streams; monitoring errors still require investigation.
+root. The live tests give both user actions evidence when nobody is using the API;
+monitoring errors still require investigation.
 
 ## Signals, windows, missing data, and recovery
 
@@ -232,42 +232,38 @@ insufficient request evidence).
 
 | Entity/signal | Degraded | Unhealthy | Evidence |
 | --- | --- | --- | --- |
-| Read stock: public read test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
-| Read stock: public read test coverage | no observed tests | never from this 0/1 signal | Missing results are not fabricated success |
-| Inventory service: running Inventory API pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
-| Read stock: errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
-| Read stock: p95 | >=1000 ms | >=3000 ms | Same requests |
-| Adjust stock: errors and p95 | same as reads | same as reads | Inventory AppRequests for POST `/stock/*/adjustments`, excluding business 4xx |
-| Adjust stock: sample coverage | fewer than 5 observed requests | never from this 0/1 signal | Insufficient traffic is explicitly Degraded, not success |
+| Look up stock, Adjust stock: live test errors | >=5% | >=20% | `AppAvailabilityResults`, scoped to this Application Insights resource and exact test name |
+| Inventory API: running pods | <2 | <1 | Latest KubePodInventory snapshot for the cluster and namespace, counting the service's pods |
+| Look up stock: errors | >=5% | >=20% | Inventory AppRequests for GET `/stock*`, excluding business 4xx |
+| Look up stock: p95 | >=1000 ms | >=3000 ms | Same requests |
+| Adjust stock: errors and p95 | same as lookups | same as lookups | Inventory AppRequests for POST `/stock/*/adjustments`, excluding business 4xx |
 | Catalog API: running pods | <2 | <1 | Same pod query for Catalog |
 | Catalog API: request errors | >=5% | >=20% | Catalog requests excluding probes and client 4xx |
-| Catalog API: readiness errors | >=5% | >=20% | Only GET `/readyz` |
-| Each SQL database: client failures | >=5% | >=20% | SQL AppDependencies from its owning role |
 | Each SQL database: platform availability | <100% | <90% | `Microsoft.Sql/servers/databases`, `availability`, Average |
-| Each SQL database: DTU use | >70% | >90% | `Microsoft.Sql/servers/databases`, `dtu_consumption_percent`, Average |
-| APIM: gateway capacity | >40% | >70% | `Microsoft.ApiManagement/service`, 30-minute Average; `Capacity` on Developer, `CpuPercent_Gateway` on PremiumV2 |
+| Each SQL database: DTU use | >70% | never | `Microsoft.Sql/servers/databases`, `dtu_consumption_percent`, Average |
+| APIM: gateway capacity | >40% | never | `Microsoft.ApiManagement/service`, 30-minute Average; `Capacity` on Developer, `CpuPercent_Gateway` on PremiumV2 |
 | Front Door: origin reachability | <100% | <90% | `Microsoft.Cdn/profiles`, `OriginHealthPercentage`, Average |
 | APIM, AKS, both SQL databases | platform-defined | platform-defined | Azure Resource Health |
 
 `KubePodInventory.PodStatus=Running` is **not** the Kubernetes Ready condition;
 the model does not claim otherwise. Front Door's origin probe exercises the
-Inventory API's database-aware `/readyz`; Catalog's is measured directly. Running pod observations are an additional availability
-guard. The query counts only the latest snapshot, so a deleted pod drops out at
+Inventory API's database-aware `/readyz`. Running pod observations are an additional
+availability guard. The query counts only the latest snapshot, so a deleted pod drops out at
 the next collection. No pods for a service yields zero and therefore Unhealthy.
 No rows for the whole namespace yields no result, so a collector outage is a
 monitoring gap rather than a reported pod outage.
 
-APIM capacity uses a 30-minute average because Microsoft advises acting on
+High load is a warning, not an outage, so capacity and DTU never report Unhealthy. The
+API requires an Unhealthy rule, so the model uses one above 100%, which a percentage
+cannot reach. APIM capacity uses a 30-minute average because Microsoft advises acting on
 sustained load, and 40% for a single unit. On the Developer tier, `Maximum`
 always reports 0. Capacity does not reflect the lab's request rate limit. The
 DTU thresholds are starting points and apply only to DTU-based database tiers.
 
 Error/latency signals require five observed samples, otherwise return null (no
-healthy value is fabricated). Coverage returns 1 for insufficient samples and 0
-otherwise, so stopping traffic does not produce a green operation. Keep at least
-five valid read and adjustment requests per five-minute window during exercises.
-The SQL dependency signal may be Unknown without sufficient SQL spans; database
-readiness and platform availability provide independent evidence. Missing tables,
+healthy value is fabricated). Without traffic they are Unknown, and the live tests are
+the remaining evidence for each user action. Keep at least five valid read and
+adjustment requests per five-minute window during exercises. Missing tables,
 unsupported Resource Health, query failures and revoked RBAC are monitoring gaps,
 not proof of application health. A pure threshold API cannot implement a custom
 “missing after N periods” state machine; no such property is invented.
@@ -281,26 +277,35 @@ the window, normally **up to eight minutes plus ingestion/service propagation**.
 There is no custom hysteresis or guarantee of an exact deadline. Wait through a
 complete window, inspect source queries, and verify both operation and root states.
 
-The Standard availability test makes an HTTPS GET to the Front Door output URL
-at `/stock/SKU-1001` every five minutes from each configured location. It checks
-HTTP 200, certificate validity/remaining lifetime, and `SKU-1001` in the response;
-redirects, retries and dependent-resource downloads are disabled. Its results
-contribute only to Read stock. It does not exercise Catalog or stock writes.
-Failures before Inventory receives a request are visible in this independent
-signal. WAF/rate limits still apply; no bypass rule or caller credential is added.
-Verify the platform test can publish to the Entra-only Application Insights
-resource without weakening its authentication configuration.
+Two Standard availability tests run through the public Front Door URL every five
+minutes from each configured location. Both check certificate validity and remaining
+lifetime; redirects, retries and dependent-resource downloads are disabled.
 
-Setting `syntheticReadEnabled=false` explicitly disables the existing web test on
-redeployment and omits its two signals; the resource is not conditionally omitted
-and accidentally left running. An entirely disabled health-model deployment
-does not update or disable an already-deployed web test.
+| Live test | Request | Passes when |
+| --- | --- | --- |
+| Look up stock | `GET /stock/SKU-1001` | HTTP 200 and `SKU-1001` in the response |
+| Adjust stock | `POST /stock/SKU-1001/adjustments`, removing 1,000,000 units | HTTP 409 and `Insufficient stock` in the response |
+
+The adjustment test goes through Front Door, APIM, Inventory API, Catalog API and both
+databases, and is then refused because there is not enough stock. It changes no stock
+and records no adjustment, so it does not prove that a write is saved. Keep SKU-1001
+below 1,000,000 units.
+
+With the default window a live test usually has about three results, one per location,
+so a single failed result is enough to report Unhealthy. WAF/rate limits still apply;
+no bypass rule or caller credential is added. Verify the platform tests can publish to
+the Entra-only Application Insights resource without weakening its authentication.
+
+Setting `syntheticTestsEnabled=false` disables both web tests on redeployment and omits
+their signals; the resources are not conditionally omitted and accidentally left
+running. An entirely disabled health-model deployment does not update or disable
+already-deployed web tests.
 
 Platform Resource Health is not a probe of APIM policies, AKS pods, Entra login,
 or SQL permissions. Front Door origin probes must exercise the configured APIM
 probe path without depending on Catalog; they are not full business transactions.
 Run anonymous end-to-end lab smoke/traffic as well. If failed requests never reach
-Inventory, the read test and Front Door origin health show it. There is no continuous synthetic adjustment runner.
+Inventory, the live tests and Front Door origin health show it.
 
 ## Verification and exercises after explicit deployment
 
@@ -312,11 +317,11 @@ Inventory, the read test and Front Door origin health show it. There is no conti
    The portal query uses **your** identity; the model uses **its own** identity.
 3. Sustain both operation streams. Observe Healthy baseline after a full window.
 4. Fail Catalog: adjustment requests return 503 and reads still succeed. Catalog
-   API and Adjust stock become Unhealthy, the root Degraded, and Read stock stays Healthy.
-5. Inject Inventory latency/errors: Read stock, Adjust stock and the root become Unhealthy. Probes intentionally bypass fault injection.
+   API and Adjust stock become Unhealthy, the root Degraded, and Look up stock stays Healthy.
+5. Inject Inventory latency/errors: Look up stock, Adjust stock and the root become Unhealthy. Probes intentionally bypass fault injection.
 6. Stop Catalog pods or deny Catalog SQL access: observe the Catalog branch
-   without contaminating reads. Stop traffic separately to observe coverage,
-   not to simulate healthy recovery.
+   without contaminating reads. Stopping traffic leaves only the live tests as
+   evidence; it does not simulate recovery.
 7. Reset faults/access/replicas, resume both traffic streams, and inspect
    recovery after the complete observation window. Do not create alert actions
    or destructive SQL/network experiments without separate approval.
@@ -336,15 +341,15 @@ against a live workspace**; source ingestion and actual exporter naming remain
 mandatory live acceptance checks. The templates contain no health-model API
 blocker; live availability and Milestone B demonstration remain unverified.
 
-Costs: 19 metric/log signals with read synthetics enabled (17 when disabled),
+Costs: 15 metric/log signals with live tests enabled (13 when disabled),
 plus four free Resource Health signals, subject to current service billing.
 Standard availability test executions are charged separately per location/run;
 Log Analytics ingestion/retention and Application Insights
 usage are additional. Log signals run each minute even in an idle lab. Delete the
 health model after the exercise to stop its signal charges; deleting it removes
-entities but not represented resources. Separately disable/delete its named
-`Microsoft.Insights/webtests` resource, which is not a child of the model and
-otherwise keeps running and billing. Also remove its six role assignments
+entities but not represented resources. Separately disable/delete its two named
+`Microsoft.Insights/webtests` resources, which are not children of the model and
+otherwise keep running and billing. Also remove its six role assignments
 (one workspace plus five represented resources) by exact assignment ID/scope
 before deleting the model identity to avoid orphaned role assignments. Do not
 delete shared monitored resources or pre-existing resources referenced by AGENTS.

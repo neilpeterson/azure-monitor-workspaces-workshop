@@ -4,14 +4,12 @@
   "latencyDegradedMs": 1000,
   "latencyUnhealthyMs": 3000,
   "capacityDegradedPercent": 40,
-  "capacityUnhealthyPercent": 70,
   "dtuDegradedPercent": 70,
-  "dtuUnhealthyPercent": 90,
   "minimumRunningPods": 2,
   "windowMinutes": 5,
   "ingestionDelayMinutes": 2,
   "refreshMinutes": 1,
   "minimumSamples": 5,
-  "syntheticReadEnabled": true,
+  "syntheticTestsEnabled": true,
   "syntheticLocations": ["us-tx-sn1-azr", "us-ca-sjc-azr", "emea-nl-ams-azr"]
 }

@@ -26,46 +26,69 @@ var tuning = union(loadJsonContent('settings.json'), settings)
 var queryWindowStart = tuning.windowMinutes + tuning.ingestionDelayMinutes
 var queryTimeGrain = 'PT${queryWindowStart + 1}M'
 var refreshInterval = tuning.refreshMinutes == 60 ? 'PT1H' : 'PT${tuning.refreshMinutes}M'
-var syntheticTestName = '${healthModelName}-stock-read'
+// The adjustment asks for far more stock than exists, so it exercises the whole path, including both
+// databases, and is then refused. It never changes stock.
+var liveTests = [
+  {
+    name: '${healthModelName}-stock-read'
+    verb: 'GET'
+    path: '/stock/SKU-1001'
+    body: null
+    expectedStatus: 200
+    expectedText: 'SKU-1001'
+  }
+  {
+    name: '${healthModelName}-stock-adjustment'
+    verb: 'POST'
+    path: '/stock/SKU-1001/adjustments'
+    body: base64('{"delta":-1000000,"reason":"health test"}')
+    expectedStatus: 409
+    expectedText: 'Insufficient stock'
+  }
+]
 
 resource appInsights 'Microsoft.Insights/components@2020-02-02' existing = {
   name: applicationInsightsName
 }
 
-resource readTest 'Microsoft.Insights/webtests@2022-06-15' = {
-  name: syntheticTestName
-  location: webTestLocation
-  kind: 'standard'
-  tags: union(tags, {
-    'hidden-link:${appInsights.id}': 'Resource'
-  })
-  properties: {
-    Name: syntheticTestName
-    SyntheticMonitorId: syntheticTestName
-    Kind: 'standard'
-    Enabled: tuning.syntheticReadEnabled
-    Frequency: 300
-    Timeout: 30
-    RetryEnabled: false
-    Locations: [for id in tuning.syntheticLocations: { Id: id }]
-    Request: {
-      RequestUrl: '${frontDoorUrl}/stock/SKU-1001'
-      HttpVerb: 'GET'
-      FollowRedirects: false
-      ParseDependentRequests: false
-    }
-    ValidationRules: {
-      ExpectedHttpStatusCode: 200
-      SSLCheck: true
-      SSLCertRemainingLifetimeCheck: 7
-      ContentValidation: {
-        ContentMatch: 'SKU-1001'
-        IgnoreCase: false
-        PassIfTextFound: true
+resource webTests 'Microsoft.Insights/webtests@2022-06-15' = [
+  for test in liveTests: {
+    name: test.name
+    location: webTestLocation
+    kind: 'standard'
+    tags: union(tags, {
+      'hidden-link:${appInsights.id}': 'Resource'
+    })
+    properties: {
+      Name: test.name
+      SyntheticMonitorId: test.name
+      Kind: 'standard'
+      Enabled: tuning.syntheticTestsEnabled
+      Frequency: 300
+      Timeout: 30
+      RetryEnabled: false
+      Locations: [for id in tuning.syntheticLocations: { Id: id }]
+      Request: {
+        RequestUrl: '${frontDoorUrl}${test.path}'
+        HttpVerb: test.verb
+        RequestBody: test.body
+        Headers: test.body == null ? null : [{ key: 'Content-Type', value: 'application/json' }]
+        FollowRedirects: false
+        ParseDependentRequests: false
+      }
+      ValidationRules: {
+        ExpectedHttpStatusCode: test.expectedStatus
+        SSLCheck: true
+        SSLCertRemainingLifetimeCheck: 7
+        ContentValidation: {
+          ContentMatch: test.expectedText
+          IgnoreCase: false
+          PassIfTextFound: true
+        }
       }
     }
   }
-}
+]
 
 resource workspace 'Microsoft.OperationalInsights/workspaces@2023-09-01' existing = {
   name: workspaceName
@@ -180,8 +203,7 @@ resource authentication 'Microsoft.CloudHealth/healthmodels/authenticationsettin
 var graph = loadJsonContent('model.json')
 var requestTemplate = replace(replace(loadTextContent('queries/requests.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
 var podTemplate = replace(replace(loadTextContent('queries/pods.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes))
-var dependencyTemplate = replace(replace(replace(loadTextContent('queries/dependencies.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__MIN_SAMPLES__', string(tuning.minimumSamples))
-var syntheticTemplate = replace(replace(replace(replace(loadTextContent('queries/availability.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__APP_ID_JSON__', string([appInsights.id])), '__TEST_NAME_JSON__', string([syntheticTestName]))
+var syntheticTemplate = replace(replace(replace(loadTextContent('queries/availability.kql'), '__WINDOW_START__', string(queryWindowStart)), '__DELAY__', string(tuning.ingestionDelayMinutes)), '__APP_ID_JSON__', string([appInsights.id]))
 var appIdJson = string([resourceId('Microsoft.Insights/components', applicationInsightsName)])
 var resources = {
   'front-door': frontDoor.id
@@ -198,21 +220,20 @@ var latencyRules = {
   degradedRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyDegradedMs }
   unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: tuning.latencyUnhealthyMs }
 }
-var coverageRules = {
-  degradedRule: { operator: 'GreaterThanOrEqual', threshold: 1 }
-  unhealthyRule: { operator: 'GreaterThanOrEqual', threshold: 2 }
-}
 var availabilityRules = {
   degradedRule: { operator: 'LessThan', threshold: 100 }
   unhealthyRule: { operator: 'LessThan', threshold: 90 }
 }
+// High load is a warning, not an outage. The API requires an Unhealthy rule, so use one that a percentage
+// cannot reach.
+var neverUnhealthy = { operator: 'GreaterThan', threshold: 100 }
 var capacityRules = {
   degradedRule: { operator: 'GreaterThan', threshold: tuning.capacityDegradedPercent }
-  unhealthyRule: { operator: 'GreaterThan', threshold: tuning.capacityUnhealthyPercent }
+  unhealthyRule: neverUnhealthy
 }
 var dtuRules = {
   degradedRule: { operator: 'GreaterThan', threshold: tuning.dtuDegradedPercent }
-  unhealthyRule: { operator: 'GreaterThan', threshold: tuning.dtuUnhealthyPercent }
+  unhealthyRule: neverUnhealthy
 }
 var podRules = {
   degradedRule: { operator: 'LessThan', threshold: tuning.minimumRunningPods }
@@ -271,7 +292,6 @@ var queryDefaults = {
 }
 var errorPercent = 'iff(Observed < ${tuning.minimumSamples}, real(null), 100.0 * Failed / Requests)'
 var latencyP95 = 'iff(Observed < ${tuning.minimumSamples}, real(null), P95)'
-var missingSamples = 'iff(Observed < ${tuning.minimumSamples}, 1.0, 0.0)'
 
 func requestQuery(template string, appIdJson string, role string, operation string, value string) string =>
   replace(
@@ -295,23 +315,16 @@ func podQuery(template string, clusterId string, namespace string, service strin
     string([service])
   )
 
-func sqlQuery(template string, appIdJson string, role string) string =>
-  replace(replace(template, '__ROLE_JSON__', string([role])), '__APP_ID_JSON__', appIdJson)
+func liveTestErrors(template string, testName string) string =>
+  replace(
+    replace(template, '__TEST_NAME_JSON__', string([testName])),
+    '__VALUE__',
+    'iff(Observed == 0, real(null), 100.0 * Failed / Observed)'
+  )
 
-// Only the operations measure user requests. An overall 5XX signal on Front Door or APIM would count
-// failed adjustments and bypass the Limited impact of Adjust stock.
+// Only the user actions measure user requests. Failed adjustments counted on any shared entity would
+// bypass the Limited impact of Adjust stock.
 var logSignals = {
-  'front-door': []
-  apim: []
-  aks: []
-  'inventory-api': [
-    union(queryDefaults, {
-      name: 'running-pods'
-      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, inventoryServiceName)
-      dataUnit: 'Count'
-      evaluationRules: podRules
-    })
-  ]
   'stock-read': concat(
     [
       union(queryDefaults, {
@@ -327,49 +340,50 @@ var logSignals = {
         evaluationRules: latencyRules
       })
     ],
-    tuning.syntheticReadEnabled
+    tuning.syntheticTestsEnabled
       ? [
           union(queryDefaults, {
-            name: 'synthetic-read-errors'
-            queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, real(null), 100.0 * Failed / Observed)')
+            name: 'live-test-errors'
+            queryText: liveTestErrors(syntheticTemplate, liveTests[0].name)
             dataUnit: 'Percent'
             evaluationRules: errorRules
-          })
-          union(queryDefaults, {
-            name: 'synthetic-read-coverage'
-            queryText: replace(syntheticTemplate, '__VALUE__', 'iff(Observed == 0, 1.0, 0.0)')
-            dataUnit: 'Count'
-            evaluationRules: coverageRules
           })
         ]
       : []
   )
-  'inventory-sql': [
+  'stock-adjustment': concat(
+    [
+      union(queryDefaults, {
+        name: 'server-errors'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', errorPercent)
+        dataUnit: 'Percent'
+        evaluationRules: errorRules
+      })
+      union(queryDefaults, {
+        name: 'latency-p95'
+        queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', latencyP95)
+        dataUnit: 'MilliSeconds'
+        evaluationRules: latencyRules
+      })
+    ],
+    tuning.syntheticTestsEnabled
+      ? [
+          union(queryDefaults, {
+            name: 'live-test-errors'
+            queryText: liveTestErrors(syntheticTemplate, liveTests[1].name)
+            dataUnit: 'Percent'
+            evaluationRules: errorRules
+          })
+        ]
+      : []
+  )
+  'public-entry': []
+  'inventory-api': [
     union(queryDefaults, {
-      name: 'sql-client-failures'
-      queryText: sqlQuery(dependencyTemplate, appIdJson, inventoryRoleName)
-      dataUnit: 'Percent'
-      evaluationRules: errorRules
-    })
-  ]
-  'stock-adjustment': [
-    union(queryDefaults, {
-      name: 'server-errors'
-      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', errorPercent)
-      dataUnit: 'Percent'
-      evaluationRules: errorRules
-    })
-    union(queryDefaults, {
-      name: 'latency-p95'
-      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', latencyP95)
-      dataUnit: 'MilliSeconds'
-      evaluationRules: latencyRules
-    })
-    union(queryDefaults, {
-      name: 'sample-coverage'
-      queryText: requestQuery(requestTemplate, appIdJson, inventoryRoleName, 'adjustment', missingSamples)
+      name: 'running-pods'
+      queryText: podQuery(podTemplate, aks.id, kubernetesNamespace, inventoryServiceName)
       dataUnit: 'Count'
-      evaluationRules: coverageRules
+      evaluationRules: podRules
     })
   ]
   'catalog-api': [
@@ -385,21 +399,12 @@ var logSignals = {
       dataUnit: 'Percent'
       evaluationRules: errorRules
     })
-    union(queryDefaults, {
-      name: 'readiness-errors'
-      queryText: requestQuery(requestTemplate, appIdJson, catalogRoleName, 'readiness', errorPercent)
-      dataUnit: 'Percent'
-      evaluationRules: errorRules
-    })
   ]
-  'catalog-sql': [
-    union(queryDefaults, {
-      name: 'sql-client-failures'
-      queryText: sqlQuery(dependencyTemplate, appIdJson, catalogRoleName)
-      dataUnit: 'Percent'
-      evaluationRules: errorRules
-    })
-  ]
+  'front-door': []
+  apim: []
+  aks: []
+  'inventory-sql': []
+  'catalog-sql': []
 }
 
 // The service creates a root whose entity name equals the model name.
@@ -471,4 +476,4 @@ resource relationships 'Microsoft.CloudHealth/healthmodels/relationships@2026-11
 
 output healthModelResourceId string = healthModel.id
 output healthModelPrincipalId string = healthModel.identity.principalId
-output syntheticTestName string = syntheticTestName
+output syntheticTestNames array = [for test in liveTests: test.name]

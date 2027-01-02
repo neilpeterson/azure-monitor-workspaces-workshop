@@ -71,15 +71,13 @@ type WorkshopConfig = {
       latencyDegradedMs: int?
       latencyUnhealthyMs: int?
       capacityDegradedPercent: int?
-      capacityUnhealthyPercent: int?
       dtuDegradedPercent: int?
-      dtuUnhealthyPercent: int?
       minimumRunningPods: int?
       windowMinutes: int?
       ingestionDelayMinutes: int?
       refreshMinutes: int?
       minimumSamples: int?
-      syntheticReadEnabled: bool?
+      syntheticTestsEnabled: bool?
       syntheticLocations: string[]?
     }?
   }

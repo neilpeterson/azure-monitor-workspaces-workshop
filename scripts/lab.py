@@ -256,16 +256,15 @@ def health_settings(config):
         raise LabError("Unknown healthModel.settings; use the documented signal settings")
     settings = {**defaults, **overrides}
     for key in ("errorDegradedPercent", "errorUnhealthyPercent", "latencyDegradedMs",
-                "latencyUnhealthyMs", "capacityDegradedPercent", "capacityUnhealthyPercent",
-                "dtuDegradedPercent", "dtuUnhealthyPercent", "minimumRunningPods", "windowMinutes", "ingestionDelayMinutes",
-                "refreshMinutes", "minimumSamples"):
+                "latencyUnhealthyMs", "capacityDegradedPercent", "dtuDegradedPercent", "minimumRunningPods",
+                "windowMinutes", "ingestionDelayMinutes", "refreshMinutes", "minimumSamples"):
         if type(settings[key]) is not int or settings[key] < 0:
             raise LabError(f"healthModel.settings.{key} must be a nonnegative integer")
     if not 0 < settings["errorDegradedPercent"] < settings["errorUnhealthyPercent"] <= 100:
         raise LabError("Health error thresholds must satisfy 0 < degraded < unhealthy <= 100")
     for key in ("capacity", "dtu"):
-        if not 0 < settings[f"{key}DegradedPercent"] < settings[f"{key}UnhealthyPercent"] < 100:
-            raise LabError(f"Health {key} thresholds must satisfy 0 < degraded < unhealthy < 100")
+        if not 0 < settings[f"{key}DegradedPercent"] < 100:
+            raise LabError(f"healthModel.settings.{key}DegradedPercent must be 1..99")
     if not 2 <= settings["minimumRunningPods"] <= 100:
         raise LabError("healthModel.settings.minimumRunningPods must be 2..100")
     if not 0 < settings["latencyDegradedMs"] < settings["latencyUnhealthyMs"] <= 60000:
@@ -276,7 +275,7 @@ def health_settings(config):
             or not 1 <= settings["minimumSamples"] <= 1000):
         raise LabError("Invalid health window, refresh interval, ingestion delay, or sample minimum")
     locations = settings["syntheticLocations"]
-    if (type(settings["syntheticReadEnabled"]) is not bool
+    if (type(settings["syntheticTestsEnabled"]) is not bool
             or not isinstance(locations, list) or not 1 <= len(locations) <= 16
             or len(set(map(str, locations))) != len(locations)
             or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9-]+", item) for item in locations)):
@@ -336,10 +335,8 @@ def health_report(config, *, expected_state=None):
                             issues.append(f"{label}: stale evaluation")
                     except (TypeError, ValueError):
                         issues.append(f"{label}: no valid evaluation timestamp")
-                if "coverage" in signal["name"] and status.get("value") != 0:
-                    issues.append(f"{label}: insufficient traffic or synthetic results")
         report.append({"entity": name, "state": props.get("healthState", "Unknown")})
-    expected_count = 23 if settings["syntheticReadEnabled"] else 21
+    expected_count = 19 if settings["syntheticTestsEnabled"] else 17
     if count != expected_count:
         issues.append(f"Expected {expected_count} signals, observed {count}")
     root = next((item["state"] for item in report if item["entity"] == root_name), "Unknown")

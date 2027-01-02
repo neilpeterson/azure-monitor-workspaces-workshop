@@ -36,5 +36,5 @@ output result object = {
   name: name
   resourceId: model.outputs.healthModelResourceId
   principalId: model.outputs.healthModelPrincipalId
-  syntheticTestName: model.outputs.syntheticTestName
+  syntheticTestNames: model.outputs.syntheticTestNames
 }

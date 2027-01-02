@@ -429,9 +429,9 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(settings["errorDegradedPercent"], 5)
         for override in ({"errorUnhealthyPercent": 5}, {"refreshMinutes": 2},
                          {"windowMinutes": 1}, {"minimumSamples": 0},
-                         {"capacityDegradedPercent": 70}, {"dtuUnhealthyPercent": 100},
+                         {"capacityDegradedPercent": 100}, {"dtuDegradedPercent": 0},
                          {"minimumRunningPods": 1},
-                         {"syntheticReadEnabled": "false"}, {"syntheticLocations": []},
+                         {"syntheticTestsEnabled": "false"}, {"syntheticLocations": []},
                          {"syntheticLocations": ["<LOCATION>"]}, {"unknown": 1},
                          {"ingestionDelayMinutes": True}):
             with self.subTest(override=override):
@@ -457,8 +457,8 @@ class DeploymentTests(unittest.TestCase):
         now = datetime.now(timezone.utc).isoformat()
         entities = [{"name": name, "properties": {"provisioningState": "Succeeded", "healthState": "Healthy",
                     "signalGroups": {}}} for name in ["health-lab-test", *(item["name"] for item in graph["entities"])]]
-        counts = {"front-door": 1, "apim": 1, "inventory-api": 1, "inventory-sql": 3,
-                  "stock-read": 4, "stock-adjustment": 3, "catalog-api": 3, "catalog-sql": 3}
+        counts = {"front-door": 1, "apim": 1, "inventory-api": 1, "inventory-sql": 2,
+                  "stock-read": 3, "stock-adjustment": 3, "catalog-api": 2, "catalog-sql": 2}
         for entity in entities:
             name = entity["name"]
             signals = [{"name": f"signal-{index}", "status": {"healthState": "Healthy", "value": 0, "reportedAt": now}}
@@ -469,20 +469,17 @@ class DeploymentTests(unittest.TestCase):
                     "resourceHealth": {"enabled": "Enabled", "status": {"healthState": "Healthy"}}}
         return entities
 
-    def test_health_check_detects_unknown_stale_missing_and_insufficient_evidence(self):
+    def test_health_check_detects_unknown_stale_and_missing_evidence(self):
         entities = self.health_entities()
         with patch.object(lab, "az_json", return_value={"value": entities}):
             lab.health_report(configuration(), expected_state="Healthy")
-        for case in ("unknown", "stale", "coverage", "missing", "wrong-root", "missing-status"):
+        for case in ("unknown", "stale", "missing", "wrong-root", "missing-status"):
             data = copy.deepcopy(entities)
             signal = data[1]["properties"]["signalGroups"]["azureLogAnalytics"]["signals"][0]
             if case == "unknown":
                 signal["status"]["healthState"] = "Unknown"
             elif case == "stale":
                 signal["status"]["reportedAt"] = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-            elif case == "coverage":
-                signal["name"] = "sample-coverage"
-                signal["status"]["value"] = 1
             elif case == "missing":
                 data.pop()
             elif case == "wrong-root":
