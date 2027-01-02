@@ -67,21 +67,24 @@ health.
 ```mermaid
 flowchart TB
     Root["Inventory workload"]
-    Root --> AFD["Front Door"]
-    Root --> APIM["API Management"]
-    Root --> AKS["AKS"]
-    Root --> Read["Read stock"]
-    Root -.->|"Limited impact"| Adjust["Adjust stock"]
-    Read --> InvAPI["Inventory service"]
+    Root --> AFD["Front Door (origin health)"]
+    Root --> APIM["API Management (capacity)"]
+    Root --> Read["Read stock (request logs)"]
+    Root -.->|"Limited impact"| Adjust["Adjust stock (request logs)"]
+    Read --> InvAPI["Inventory service (pods)"]
     Adjust --> InvAPI
-    InvAPI --> InvDB["Inventory DB"]
-    Adjust --> CatAPI["Catalog API"]
-    CatAPI --> CatDB["Catalog DB"]
+    Adjust --> CatAPI["Catalog API (pods, request logs)"]
+    InvAPI --> InvDB["Inventory DB (SQL metrics)"]
+    InvAPI --> AKS["AKS (cluster health)"]
+    CatAPI --> AKS
+    CatAPI --> CatDB["Catalog DB (SQL metrics)"]
 ```
 
 **How to read it:** Arrows point down to what an entity depends on; health rolls
 up in the opposite direction. Read stock and Adjust stock show what users can do;
-the other entities show why. Both operations need Inventory service; only adjusting stock needs Catalog.
+the other entities show why. The text in brackets names the main evidence used.
+Both operations need Inventory service; only adjusting stock needs Catalog. Both APIs
+run on AKS.
 
 **What drives the health states:** Read stock uses a public `GET /stock/SKU-1001`
 test plus read errors and latency. Front Door uses origin health; API Management

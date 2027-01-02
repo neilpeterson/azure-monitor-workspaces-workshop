@@ -164,7 +164,7 @@ Public ARM resource types support the complete model:
 
 There is no invented standalone `signals` or `rollups` resource. The root entity
 has the model's name, as in Microsoft's Bicep quickstart. The module configures
-the auto-created root and creates nine additional entities, ten
+the auto-created root and creates nine additional entities, eleven
 relationships, and a system-assigned identity. No discovery, notifications,
 action groups, automation, or health alerts are enabled.
 
@@ -181,20 +181,23 @@ produce Unknown/error signals even after deployment succeeds.
 ## Operation-aware graph and rollup
 
 ```text
-Inventory workload (WorstOf)
-├── Front Door
-├── API Management
-├── AKS
-├── Read stock
-│   └── Inventory service   (the Inventory API service)
-│       └── Inventory DB
-└── Adjust stock            (Limited impact)
-    ├── Inventory service   [shared entity]
-    └── Catalog API
-        └── Catalog DB
+Inventory workload (worst of)
+├─ Front Door (origin health)
+├─ API Management (capacity)
+├─ Read stock (request logs)
+│  └─ Inventory service (pods)
+│     ├─ AKS (cluster health)
+│     └─ Inventory DB (SQL metrics)
+└─ Adjust stock (request logs)   [Limited impact]
+   ├─ Inventory service (pods)   [same entity as above]
+   └─ Catalog API (pods, request logs)
+      ├─ AKS (cluster health)   [same entity as above]
+      └─ Catalog DB (SQL metrics)
 ```
 
 Read stock and Adjust stock show what users can do; the other entities show why.
+The text in brackets names the main kind of evidence each entity uses. Inventory
+service is the Inventory API service.
 Reading stock is the workload's main job, so a failure of reads, or of anything
 directly under the workload, makes it Unhealthy. Adjust stock has Limited impact:
 it reaches the root one level less severe. Unhealthy adjustments make the workload
@@ -202,7 +205,8 @@ Degraded, and merely Degraded adjustments do not change it, so inspect Adjust st
 directly as well. Every other impact is Standard.
 
 Both operations depend on Inventory service, so losing it or its database marks both
-Unhealthy. Neither is linked to Front Door, APIM or AKS, which keeps the graph simple.
+Unhealthy. Both APIs run on AKS, so a cluster failure reaches both operations too.
+Neither operation is linked to Front Door or APIM, which keeps the graph simple.
 The public read test measures the whole read path. No such test exists for
 adjustments, so an outage that blocks all requests shows on Adjust stock only as
 missing samples (Degraded); the failed resource itself still marks the workload.
